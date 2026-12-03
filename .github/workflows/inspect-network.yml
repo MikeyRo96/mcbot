@@ -1,4 +1,4 @@
-name: Check OneBlock Latest Log
+name: Read Velocity Error Message
 
 on:
   push:
@@ -11,11 +11,11 @@ permissions:
   contents: read
 
 jobs:
-  check_ob:
+  read_vel_err:
     runs-on: self-hosted
     timeout-minutes: 5
     steps:
-      - name: Tail OneBlock and Velocity latest.log
+      - name: Tail 35 lines of Velocity latest.log
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPO: ${{ github.repository }}
@@ -24,19 +24,17 @@ jobs:
           python3 - <<'PY'
           import os, subprocess, json, urllib.request
 
-          vol_base = "/var/lib/pterodactyl/volumes"
-          r1 = subprocess.run(["sudo", "-n", "tail", "-n", "12", f"{vol_base}/f32ad6e8-551b-483d-bcca-fcc3fb593036/logs/latest.log"], capture_output=True, text=True)
-          r2 = subprocess.run(["sudo", "-n", "tail", "-n", "18", f"{vol_base}/12962e8c-2b72-4100-85a4-eea0b44d5b70/logs/latest.log"], capture_output=True, text=True)
-          out = "=== VELOCITY ===\n" + r1.stdout.strip() + "\n\n=== ONEBLOCK ===\n" + r2.stdout.strip()
+          V_PROXY = "/var/lib/pterodactyl/volumes/f32ad6e8-551b-483d-bcca-fcc3fb593036"
+          r = subprocess.run(["sudo", "-n", "tail", "-n", "35", f"{V_PROXY}/logs/latest.log"], capture_output=True, text=True)
 
           payload = json.dumps({
-              "name": "oneblock-switch-diag",
+              "name": "velocity-switch-err",
               "head_sha": os.environ["SHA"],
               "status": "completed",
               "conclusion": "success",
               "output": {
-                  "title": "OneBlock Switch Diagnostics",
-                  "summary": "```text\n" + out + "\n```"
+                  "title": "Velocity Switch Error",
+                  "summary": "```text\n" + r.stdout.strip()[:60000] + "\n```"
               }
           }).encode("utf-8")
 
@@ -47,7 +45,7 @@ jobs:
                   "Authorization": f"Bearer {os.environ['GH_TOKEN']}",
                   "Accept": "application/vnd.github+json",
                   "Content-Type": "application/json",
-                  "User-Agent": "mcbot-ob-diag"
+                  "User-Agent": "mcbot-vel-err"
               },
               method="POST"
           )

@@ -1,4 +1,4 @@
-name: Check OneBlock ViaVersion/ViaBackwards Load Status
+name: Disable FoxGate on Lobby for Instant Join
 
 on:
   push:
@@ -11,11 +11,11 @@ permissions:
   contents: read
 
 jobs:
-  check_ob_via:
+  disable_foxgate:
     runs-on: self-hosted
     timeout-minutes: 5
     steps:
-      - name: Grep ViaVersion/ViaBackwards in OneBlock latest.log
+      - name: Move FoxGate-Free.jar to backup and restart Lobby
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPO: ${{ github.repository }}
@@ -24,18 +24,20 @@ jobs:
           python3 - <<'PY'
           import os, subprocess, json, urllib.request
 
-          V_ONEB = "/var/lib/pterodactyl/volumes/12962e8c-2b72-4100-85a4-eea0b44d5b70"
-          r = subprocess.run(["sudo", "-n", "grep", "-iE", "viaversion|viabackwards|outdated|unsupported", f"{V_ONEB}/logs/latest.log"], capture_output=True, text=True)
-          out = r.stdout.strip() or "No matches"
+          V_LOBBY = "/var/lib/pterodactyl/volumes/df7b528b-6e27-4f9a-86be-d9fc813b7a81"
+          bkp = "/var/lib/pterodactyl/backups/lobby-foxgate-disabled"
+          subprocess.run(["sudo", "-n", "mkdir", "-p", bkp], check=True)
+          r = subprocess.run(["sudo", "-n", "mv", f"{V_LOBBY}/plugins/FoxGate-Free.jar", f"{bkp}/FoxGate-Free.jar"], capture_output=True, text=True)
+          subprocess.run(["sudo", "-n", "docker", "restart", "df7b528b-6e27-4f9a-86be-d9fc813b7a81"], check=True)
 
           payload = json.dumps({
-              "name": "ob-via-check",
+              "name": "disable-foxgate-lobby",
               "head_sha": os.environ["SHA"],
               "status": "completed",
               "conclusion": "success",
               "output": {
-                  "title": "OneBlock ViaVersion Check",
-                  "summary": "```text\n" + out[:60000] + "\n```"
+                  "title": "Disabled FoxGate on Lobby",
+                  "summary": f"```text\nMoved FoxGate-Free.jar to {bkp} (rc={r.returncode}) and restarted Lobby.\n```"
               }
           }).encode("utf-8")
 
@@ -46,7 +48,7 @@ jobs:
                   "Authorization": f"Bearer {os.environ['GH_TOKEN']}",
                   "Accept": "application/vnd.github+json",
                   "Content-Type": "application/json",
-                  "User-Agent": "mcbot-ob-via"
+                  "User-Agent": "mcbot-foxgate"
               },
               method="POST"
           )

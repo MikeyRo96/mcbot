@@ -1,4 +1,4 @@
-name: Sync New Velocity forwarding.secret to Backends
+name: Live Console Status Check
 
 on:
   push:
@@ -11,56 +11,39 @@ permissions:
   contents: read
 
 jobs:
-  sync_secret:
+  live_status:
     runs-on: self-hosted
     timeout-minutes: 5
     steps:
-      - name: Sync Velocity forwarding.secret to Lobby, Survival, OneBlock and restart
+      - name: Check live logs of Velocity, Lobby, Survival, OneBlock
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPO: ${{ github.repository }}
           SHA: ${{ github.sha }}
         run: |
           python3 - <<'PY'
-          import os, subprocess, json, re, urllib.request
-
-          lines_out = []
-          def log(*args):
-              s = " ".join(str(a) for a in args)
-              print(s)
-              lines_out.append(s)
-
-          def run_sudo(cmd):
-              r = subprocess.run(["sudo", "-n"] + cmd, capture_output=True, text=True, timeout=60)
-              return r.returncode, r.stdout, r.stderr
+          import os, subprocess, json, urllib.request
 
           vol_base = "/var/lib/pterodactyl/volumes"
-          V_PROXY = f"{vol_base}/f32ad6e8-551b-483d-bcca-fcc3fb593036"
-          secret = run_sudo(["cat", f"{V_PROXY}/forwarding.secret"])[1].strip()
-          log(f"Read Velocity forwarding.secret (len={len(secret)})")
-
-          backends = [
-              ("Lobby", f"{vol_base}/df7b528b-6e27-4f9a-86be-d9fc813b7a81", "df7b528b-6e27-4f9a-86be-d9fc813b7a81"),
-              ("Survival", f"{vol_base}/b0b4d978-4dbe-494d-be90-97913fcc3d78", "b0b4d978-4dbe-494d-be90-97913fcc3d78"),
-              ("OneBlock", f"{vol_base}/12962e8c-2b72-4100-85a4-eea0b44d5b70", "12962e8c-2b72-4100-85a4-eea0b44d5b70"),
+          servers = [
+              ("VELOCITY", f"{vol_base}/f32ad6e8-551b-483d-bcca-fcc3fb593036"),
+              ("LOBBY", f"{vol_base}/df7b528b-6e27-4f9a-86be-d9fc813b7a81"),
+              ("SURVIVAL", f"{vol_base}/b0b4d978-4dbe-494d-be90-97913fcc3d78"),
+              ("ONEBLOCK", f"{vol_base}/12962e8c-2b72-4100-85a4-eea0b44d5b70"),
           ]
-
-          for name, vdir, cid in backends:
-              pg_path = f"{vdir}/config/paper-global.yml"
-              pg = run_sudo(["cat", pg_path])[1]
-              pg = re.sub(r"(  velocity:\s*\n(?:    [^\n]+\n)*?    secret:\s*)[^\n]*", rf"\1'{secret}'", pg)
-              subprocess.run(["sudo", "-n", "tee", pg_path], input=pg, text=True, capture_output=True, check=True)
-              rc, _, err = run_sudo(["docker", "restart", cid])
-              log(f"{name}: secret synced & restarted (rc={rc}) {err.strip()}")
+          out = []
+          for name, vdir in servers:
+              r = subprocess.run(["sudo", "-n", "tail", "-n", "8", f"{vdir}/logs/latest.log"], capture_output=True, text=True)
+              out.append(f"=== {name} ===\n{r.stdout.strip()}")
 
           payload = json.dumps({
-              "name": "sync-secret-backends",
+              "name": "live-console-status",
               "head_sha": os.environ["SHA"],
               "status": "completed",
               "conclusion": "success",
               "output": {
-                  "title": "Sync forwarding.secret to Backends",
-                  "summary": "```text\n" + "\n".join(lines_out)[:60000] + "\n```"
+                  "title": "Live Console Status",
+                  "summary": "```text\n" + "\n\n".join(out)[:60000] + "\n```"
               }
           }).encode("utf-8")
 
@@ -71,7 +54,7 @@ jobs:
                   "Authorization": f"Bearer {os.environ['GH_TOKEN']}",
                   "Accept": "application/vnd.github+json",
                   "Content-Type": "application/json",
-                  "User-Agent": "mcbot-secret-sync"
+                  "User-Agent": "mcbot-live"
               },
               method="POST"
           )

@@ -1,4 +1,4 @@
-name: Translate NPC Backend Plugins (AxRewards, AxMinions, AxVaults, EconomyShopGUI, Quests)
+name: Translate All 33 DeluxeMenus GUI Files (with sudo find) & Restart
 
 on:
   push:
@@ -11,11 +11,11 @@ permissions:
   contents: read
 
 jobs:
-  tr_npc_plugins:
+  tr_dm_all:
     runs-on: self-hosted
     timeout-minutes: 5
     steps:
-      - name: Stop OneBlock, translate NPC plugin message files, and start OneBlock
+      - name: Stop OneBlock, translate all DeluxeMenus/gui_menus/*.yml using sudo find, and start OneBlock
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPO: ${{ github.repository }}
@@ -25,68 +25,95 @@ jobs:
           import os, subprocess, json, re, urllib.request
 
           CID = "12962e8c-2b72-4100-85a4-eea0b44d5b70"
-          PDIR = f"/var/lib/pterodactyl/volumes/{CID}/plugins"
+          DMDIR = f"/var/lib/pterodactyl/volumes/{CID}/plugins/DeluxeMenus/gui_menus"
 
           subprocess.run(["sudo", "-n", "docker", "stop", CID], check=True)
+          files = subprocess.run(["sudo", "-n", "find", DMDIR, "-maxdepth", "1", "-name", "*.yml"], capture_output=True, text=True, check=True).stdout.splitlines()
+
+          SC_MAP = str.maketrans(
+              "ᴀʙᴄᴅᴇꜰɢʜɪᴊᴋʟᴍɴᴏᴘǫʀsᴛᴜᴠᴡxʏᴢ",
+              "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+          )
 
           REPL = [
-              ("You don't have permission", "Nu ai permisiunea"),
-              ("You do not have permission", "Nu ai permisiunea"),
-              ("Not enough money", "Nu ai destui bani"),
-              ("You don't have enough money", "Nu ai destui bani"),
-              ("Successfully purchased", "Ai cumpărat cu succes"),
-              ("Successfully sold", "Ai vândut cu succes"),
-              ("Claimed", "Revendicat"),
-              ("Already claimed", "Deja revendicat"),
-              ("Not available", "Indisponibil"),
-              ("Available", "Disponibil"),
-              ("Locked", "Blocat"),
-              ("Unlocked", "Deblocat"),
+              ("Click to open", "Apasă pentru a deschide"),
+              ("Click to view", "Apasă pentru a vedea"),
               ("Click to claim", "Apasă pentru a revendica"),
               ("Click to buy", "Apasă pentru a cumpăra"),
-              ("Click to sell", "Apasă pentru a vinde"),
-              ("Click to open", "Apasă pentru a deschide"),
-              ("Next Page", "Pagina Următoare"),
-              ("Previous Page", "Pagina Anterioară"),
+              ("Click to purchase", "Apasă pentru a cumpăra"),
+              ("Click to select", "Apasă pentru a selecta"),
+              ("Click to join", "Apasă pentru a intra"),
+              ("Click to start", "Apasă pentru a începe"),
+              ("Click to teleport", "Apasă pentru a te teleporta"),
+              ("Click here", "Apasă aici"),
+              ("Left-Click", "Click-Stânga"),
+              ("Right-Click", "Click-Dreapta"),
+              ("Left Click", "Click Stânga"),
+              ("Right Click", "Click Dreapta"),
+              ("Join our Discord", "Intră pe Discord-ul nostru"),
+              ("Discord Server", "Server Discord"),
+              ("Daily Rewards", "Recompense Zilnice"),
+              ("Coin Shop", "Magazin Monede"),
+              ("Crate Keys", "Chei Cufere"),
+              ("Key Trader", "Schimb Chei"),
+              ("Minion Shop", "Magazin Minioni"),
+              ("Player Vaults", "Seifuri Jucător"),
+              ("Playtime Rewards", "Recompense Timp Jucat"),
+              ("Server Shop", "Magazin Server"),
+              ("Skills", "Abilități"),
+              ("Quests", "Misiuni"),
+              ("Jobs", "Joburi"),
+              ("Ranks", "Grade"),
+              ("Kits", "Kituri"),
+              ("Cosmetics", "Cosmetice"),
+              ("Particles", "Particule"),
+              ("Pets", "Animale"),
+              ("Emotes", "Emote-uri"),
+              ("Chat Colors", "Culori Chat"),
+              ("Player Tags", "Tag-uri Jucător"),
+              ("Sell Wands", "Baghete Vânzare"),
+              ("Balance:", "Balanță:"),
+              ("Price:", "Preț:"),
+              ("Cost:", "Cost:"),
+              ("Unlocked", "Deblocat"),
+              ("Locked", "Blocat"),
+              ("Available", "Disponibil"),
+              ("Unavailable", "Indisponibil"),
               ("Close", "Închide"),
               ("Back", "Înapoi"),
-              ("Vault", "Seif"),
-              ("Minion", "Minion"),
-              ("Shop", "Magazin"),
-              ("Quest", "Misiune"),
-              ("Reward", "Recompensă"),
+              ("Next Page", "Pagina Următoare"),
+              ("Previous Page", "Pagina Anterioară"),
+              ("Information", "Informații"),
+              ("Requirements", "Cerințe"),
+              ("Rewards", "Recompense"),
+              ("Welcome to", "Bun venit la"),
+              ("discord.gg/example", "discord.gg/vipermc"),
+              ("store.example.net", "store.viper-mc.xyz"),
+              ("atomatrix.gg", "play.viper-mc.xyz"),
+              ("Atomatrix", "Viper-Mc"),
           ]
 
-          targets = [
-              f"{PDIR}/AxRewards/lang.yml",
-              f"{PDIR}/AxMinions/lang.yml",
-              f"{PDIR}/AxVaults/lang.yml",
-              f"{PDIR}/EconomyShopGUI/LanguageFiles/lang-en.yml",
-              f"{PDIR}/Quests/lang/en-US/strings.yml",
-          ]
-
-          changed = 0
-          for t in targets:
-              if subprocess.run(["sudo", "-n", "test", "-f", t]).returncode == 0:
-                  raw = subprocess.run(["sudo", "-n", "cat", t], capture_output=True, text=True).stdout
-                  new = raw
-                  for a, b in REPL:
-                      new = re.sub(re.escape(a), b, new, flags=re.IGNORECASE)
-                  if new != raw:
-                      subprocess.run(["sudo", "-n", "tee", t], input=new, text=True, capture_output=True, check=True)
-                      subprocess.run(["sudo", "-n", "chown", "pterodactyl:pterodactyl", t], check=True)
-                      changed += 1
+          count = 0
+          for p in files:
+              raw = subprocess.run(["sudo", "-n", "cat", p], capture_output=True, text=True).stdout
+              new = raw
+              for a, b in REPL:
+                  new = re.sub(re.escape(a), b, new, flags=re.IGNORECASE)
+              if new != raw:
+                  subprocess.run(["sudo", "-n", "tee", p], input=new, text=True, capture_output=True, check=True)
+                  subprocess.run(["sudo", "-n", "chown", "pterodactyl:pterodactyl", p], check=True)
+                  count += 1
 
           subprocess.run(["sudo", "-n", "docker", "start", CID], check=True)
 
           payload = json.dumps({
-              "name": "ob-npc-plugins-tr",
+              "name": "dm-all-tr",
               "head_sha": os.environ["SHA"],
               "status": "completed",
               "conclusion": "success",
               "output": {
-                  "title": "NPC Plugins Translated",
-                  "summary": f"```text\nTranslated {changed} NPC plugin language files and restarted OneBlock.\n```"
+                  "title": "All DeluxeMenus Translated",
+                  "summary": f"```text\nFound {len(files)} DeluxeMenus files, translated {count} files, and restarted OneBlock.\n```"
               }
           }).encode("utf-8")
 
@@ -97,7 +124,7 @@ jobs:
                   "Authorization": f"Bearer {os.environ['GH_TOKEN']}",
                   "Accept": "application/vnd.github+json",
                   "Content-Type": "application/json",
-                  "User-Agent": "mcbot-npc-tr"
+                  "User-Agent": "mcbot-dm-tr"
               },
               method="POST"
           )

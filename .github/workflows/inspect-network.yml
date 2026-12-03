@@ -1,4 +1,4 @@
-name: Replace VeloAuth with LibreLogin on Velocity
+name: Check LibreLogin NanoLimboPlugin Log
 
 on:
   push:
@@ -11,60 +11,30 @@ permissions:
   contents: read
 
 jobs:
-  replace_auth:
+  check_librelogin:
     runs-on: self-hosted
     timeout-minutes: 5
     steps:
-      - name: Backup VeloAuth, install LibreLogin, and restart Velocity
+      - name: Read Velocity latest.log tail for LibreLogin/NanoLimboPlugin
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPO: ${{ github.repository }}
           SHA: ${{ github.sha }}
         run: |
           python3 - <<'PY'
-          import os, subprocess, json, time, urllib.request
-
-          lines_out = []
-          def log(*args):
-              s = " ".join(str(a) for a in args)
-              print(s)
-              lines_out.append(s)
-
-          def run_sudo(cmd):
-              r = subprocess.run(["sudo", "-n"] + cmd, capture_output=True, text=True, timeout=60)
-              return r.returncode, r.stdout, r.stderr
+          import os, subprocess, json, urllib.request
 
           V_PROXY = "/var/lib/pterodactyl/volumes/f32ad6e8-551b-483d-bcca-fcc3fb593036"
-          bkp = "/var/lib/pterodactyl/backups/veloauth-disabled"
-          run_sudo(["mkdir", "-p", bkp])
-          rc, _, err = run_sudo(["mv", f"{V_PROXY}/plugins/veloauth.jar", f"{bkp}/veloauth.jar"])
-          log(f"Moved veloauth.jar to {bkp}: rc={rc} {err.strip()}")
-
-          # Download LibreLogin latest release jar
-          rc, out, err = run_sudo([
-              "curl", "-fsSL", "-L",
-              "-o", f"{V_PROXY}/plugins/LibreLogin.jar",
-              "https://github.com/kyngs/LibreLogin/releases/latest/download/LibreLogin.jar"
-          ])
-          log(f"Downloaded LibreLogin.jar: rc={rc} {err.strip()}")
-          run_sudo(["chown", "-R", "pterodactyl:pterodactyl", f"{V_PROXY}/plugins"])
-
-          rc, _, err = run_sudo(["docker", "restart", "f32ad6e8-551b-483d-bcca-fcc3fb593036"])
-          log(f"Restart Velocity: rc={rc} {err.strip()}")
-          time.sleep(8)
-
-          rc_l, log_out, _ = run_sudo(["tail", "-n", "25", f"{V_PROXY}/logs/latest.log"])
-          log("\n=== VELOCITY LOG ===")
-          log(log_out.strip())
+          r = subprocess.run(["sudo", "-n", "tail", "-n", "35", f"{V_PROXY}/logs/latest.log"], capture_output=True, text=True)
 
           payload = json.dumps({
-              "name": "replace-veloauth-librelogin",
+              "name": "librelogin-log-check",
               "head_sha": os.environ["SHA"],
               "status": "completed",
               "conclusion": "success",
               "output": {
-                  "title": "Replace VeloAuth with LibreLogin",
-                  "summary": "```text\n" + "\n".join(lines_out)[:60000] + "\n```"
+                  "title": "LibreLogin Velocity Log",
+                  "summary": "```text\n" + r.stdout.strip()[:60000] + "\n```"
               }
           }).encode("utf-8")
 
@@ -75,7 +45,7 @@ jobs:
                   "Authorization": f"Bearer {os.environ['GH_TOKEN']}",
                   "Accept": "application/vnd.github+json",
                   "Content-Type": "application/json",
-                  "User-Agent": "mcbot-auth"
+                  "User-Agent": "mcbot-diag"
               },
               method="POST"
           )

@@ -1,4 +1,4 @@
-name: Inspect FancyHolograms Data Structure
+name: Translate FancyHolograms Migrated JSONs & Restart OneBlock
 
 on:
   push:
@@ -11,33 +11,90 @@ permissions:
   contents: read
 
 jobs:
-  inspect_fh:
+  tr_fh_json:
     runs-on: self-hosted
     timeout-minutes: 5
     steps:
-      - name: List and read FancyHolograms/data on OneBlock
+      - name: Backup & translate all FancyHolograms/data/holograms/migrated/*.json and restart OneBlock
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPO: ${{ github.repository }}
           SHA: ${{ github.sha }}
         run: |
           python3 - <<'PY'
-          import os, subprocess, json, urllib.request
+          import os, subprocess, json, re, glob, urllib.request
 
           V_ONEB = "/var/lib/pterodactyl/volumes/12962e8c-2b72-4100-85a4-eea0b44d5b70"
-          files = subprocess.run(["sudo", "-n", "find", f"{V_ONEB}/plugins/FancyHolograms/data", "-type", "f"], capture_output=True, text=True).stdout.strip()
-          sample = subprocess.run(["sudo", "-n", "bash", "-c", f"head -n 60 {V_ONEB}/plugins/FancyHolograms/data/*/*.yml {V_ONEB}/plugins/FancyHolograms/data/*.yml 2>/dev/null || true"], capture_output=True, text=True).stdout.strip()
+          HDIR = f"{V_ONEB}/plugins/FancyHolograms/data/holograms/migrated"
+          BK = "/var/lib/pterodactyl/backups/oneblock-en-backup/holograms-migrated"
+          subprocess.run(["sudo", "-n", "mkdir", "-p", BK], check=True)
+          subprocess.run(["sudo", "-n", "bash", "-c", f"cp -a {HDIR}/. {BK}/"], check=True)
 
-          out = "=== FILES ===\n" + files + "\n\n=== SAMPLE ===\n" + sample[:20000]
+          REPL = [
+              ("atomatrix.gg", "play.viper-mc.xyz"),
+              ("store.example.net", "store.viper-mc.xyz"),
+              ("store.example.com", "store.viper-mc.xyz"),
+              ("play.example.com", "play.viper-mc.xyz"),
+              ("discord.gg/example", "discord.gg/vipermc"),
+              ("Atomatrix", "Viper-Mc"),
+              ("Click to open", "Click pentru a deschide"),
+              ("Click to view", "Click pentru a vedea"),
+              ("Click to claim", "Click pentru a revendica"),
+              ("Click to join", "Click pentru a intra"),
+              ("Click to start", "Click pentru a începe"),
+              ("Click here", "Click aici"),
+              ("Click Me", "Apasă Aici"),
+              ("Welcome to", "Bun venit la"),
+              ("Daily Rewards", "Recompense Zilnice"),
+              ("Coin Shop", "Magazin Monede"),
+              ("Crate Keys", "Chei Cufere"),
+              ("Key Trader", "Schimb Chei"),
+              ("Minion Shop", "Magazin Minioni"),
+              ("Player Vaults", "Seifuri Jucător"),
+              ("Playtime Rewards", "Recompense Timp Jucat"),
+              ("Server Shop", "Magazin Server"),
+              ("Mob Coins", "Monede Mobi"),
+              ("Skills", "Abilități"),
+              ("Quests", "Misiuni"),
+              ("Jobs", "Joburi"),
+              ("Ranks", "Grade"),
+              ("Kits", "Kituri"),
+              ("Cosmetics", "Cosmetice"),
+              ("Top Islands", "Top Insule"),
+              ("Top Balance", "Top Bani"),
+              ("Top Kills", "Top Ucideri"),
+              ("Top Deaths", "Top Decese"),
+              ("Top Playtime", "Top Timp Jucat"),
+              ("Top Parkour", "Top Parkour"),
+              ("Top Coins", "Top Monede"),
+              ("PvP Arena", "Arena PvP"),
+              ("ChestShop", "Magazin Cufere"),
+          ]
+
+          def tr(s):
+              for a, b in REPL:
+                  s = re.sub(re.escape(a), b, s, flags=re.IGNORECASE)
+              return s
+
+          count = 0
+          for p in glob.glob(f"{HDIR}/*.json"):
+              raw = subprocess.run(["sudo", "-n", "cat", p], capture_output=True, text=True).stdout
+              new = tr(raw)
+              if new != raw:
+                  subprocess.run(["sudo", "-n", "tee", p], input=new, text=True, capture_output=True, check=True)
+                  subprocess.run(["sudo", "-n", "chown", "pterodactyl:pterodactyl", p], check=True)
+                  count += 1
+
+          subprocess.run(["sudo", "-n", "docker", "restart", "12962e8c-2b72-4100-85a4-eea0b44d5b70"], check=True)
 
           payload = json.dumps({
-              "name": "fh-inspect",
+              "name": "fh-json-tr",
               "head_sha": os.environ["SHA"],
               "status": "completed",
               "conclusion": "success",
               "output": {
-                  "title": "FancyHolograms Data",
-                  "summary": "```text\n" + out[:60000] + "\n```"
+                  "title": "FancyHolograms JSONs Translated",
+                  "summary": f"```text\nTranslated {count} FancyHolograms JSON files in {HDIR} and restarted OneBlock.\n```"
               }
           }).encode("utf-8")
 
@@ -48,7 +105,7 @@ jobs:
                   "Authorization": f"Bearer {os.environ['GH_TOKEN']}",
                   "Accept": "application/vnd.github+json",
                   "Content-Type": "application/json",
-                  "User-Agent": "mcbot-fh"
+                  "User-Agent": "mcbot-fh-tr"
               },
               method="POST"
           )

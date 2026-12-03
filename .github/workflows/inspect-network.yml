@@ -1,4 +1,4 @@
-name: Fix OneBlock spigot.yml bungeecord=false
+name: Fix OneBlock online-mode=false
 
 on:
   push:
@@ -11,35 +11,48 @@ permissions:
   contents: read
 
 jobs:
-  fix_ob_spigot:
+  fix_ob_online_mode:
     runs-on: self-hosted
     timeout-minutes: 5
     steps:
-      - name: Set bungeecord=false in OneBlock spigot.yml and restart OneBlock
+      - name: Force online-mode=false in OneBlock server.properties and restart
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPO: ${{ github.repository }}
           SHA: ${{ github.sha }}
         run: |
           python3 - <<'PY'
-          import os, subprocess, json, re, urllib.request
+          import os, subprocess, json, urllib.request
 
           V_ONEB = "/var/lib/pterodactyl/volumes/12962e8c-2b72-4100-85a4-eea0b44d5b70"
-          sp_path = f"{V_ONEB}/spigot.yml"
+          sp_path = f"{V_ONEB}/server.properties"
           sp = subprocess.run(["sudo", "-n", "cat", sp_path], capture_output=True, text=True, check=True).stdout
-          sp = re.sub(r'^(\s*bungeecord:\s*)true\s*$', r'\1false', sp, flags=re.M)
-          subprocess.run(["sudo", "-n", "tee", sp_path], input=sp, text=True, capture_output=True, check=True)
+
+          lines = []
+          found = False
+          for l in sp.splitlines():
+              if l.strip().startswith("online-mode="):
+                  lines.append("online-mode=false")
+                  found = True
+              else:
+                  lines.append(l)
+          if not found:
+              lines.append("online-mode=false")
+
+          subprocess.run(["sudo", "-n", "tee", sp_path], input="\n".join(lines) + "\n", text=True, capture_output=True, check=True)
           subprocess.run(["sudo", "-n", "chown", "pterodactyl:pterodactyl", sp_path], check=True)
           subprocess.run(["sudo", "-n", "docker", "restart", "12962e8c-2b72-4100-85a4-eea0b44d5b70"], check=True)
 
+          chk = subprocess.run(["sudo", "-n", "grep", "^online-mode=", sp_path], capture_output=True, text=True).stdout.strip()
+
           payload = json.dumps({
-              "name": "ob-spigot-fix",
+              "name": "ob-online-mode-fix",
               "head_sha": os.environ["SHA"],
               "status": "completed",
               "conclusion": "success",
               "output": {
-                  "title": "OneBlock spigot.yml Fixed",
-                  "summary": "```text\nSet bungeecord: false in OneBlock spigot.yml and restarted OneBlock.\n```"
+                  "title": "OneBlock online-mode=false Fixed",
+                  "summary": f"```text\nOneBlock {chk} and restarted.\n```"
               }
           }).encode("utf-8")
 
@@ -50,7 +63,7 @@ jobs:
                   "Authorization": f"Bearer {os.environ['GH_TOKEN']}",
                   "Accept": "application/vnd.github+json",
                   "Content-Type": "application/json",
-                  "User-Agent": "mcbot-ob-spigot"
+                  "User-Agent": "mcbot-ob-om"
               },
               method="POST"
           )

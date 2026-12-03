@@ -1,4 +1,4 @@
-name: Check Lobby Log on Joining World
+name: Enable OneBlock in Lobby Compass & Check Whitelist
 
 on:
   push:
@@ -11,30 +11,56 @@ permissions:
   contents: read
 
 jobs:
-  check_lobby:
+  compass_whitelist:
     runs-on: self-hosted
     timeout-minutes: 5
     steps:
-      - name: Tail Lobby latest.log
+      - name: Enable OneBlock in DeluxeHub compass and check whitelist
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPO: ${{ github.repository }}
           SHA: ${{ github.sha }}
         run: |
           python3 - <<'PY'
-          import os, subprocess, json, urllib.request
+          import os, subprocess, json, re, urllib.request
 
-          V_LOBBY = "/var/lib/pterodactyl/volumes/df7b528b-6e27-4f9a-86be-d9fc813b7a81"
-          log = subprocess.run(["sudo", "-n", "tail", "-n", "20", f"{V_LOBBY}/logs/latest.log"], capture_output=True, text=True).stdout.strip()
+          lines_out = []
+          def log(*args):
+              s = " ".join(str(a) for a in args)
+              print(s)
+              lines_out.append(s)
+
+          vol_base = "/var/lib/pterodactyl/volumes"
+          V_LOBBY = f"{vol_base}/df7b528b-6e27-4f9a-86be-d9fc813b7a81"
+          V_SURV  = f"{vol_base}/b0b4d978-4dbe-494d-be90-97913fcc3d78"
+          V_ONEB  = f"{vol_base}/12962e8c-2b72-4100-85a4-eea0b44d5b70"
+
+          for name, vdir in [("Lobby", V_LOBBY), ("Survival", V_SURV), ("OneBlock", V_ONEB)]:
+              sp = subprocess.run(["sudo", "-n", "cat", f"{vdir}/server.properties"], capture_output=True, text=True).stdout
+              wl = re.search(r'^white-list=(.+)$', sp, re.M)
+              log(f"{name} white-list={wl.group(1) if wl else 'not set'}")
+
+          # Update DeluxeHubReloaded/menus/serverselector.yml for oneblock
+          sel_path = f"{V_LOBBY}/plugins/DeluxeHubReloaded/menus/serverselector.yml"
+          sel = subprocess.run(["sudo", "-n", "cat", sel_path], capture_output=True, text=True).stdout
+          if "[MESSAGE] &7Oneblock: in curand!" in sel:
+              sel = sel.replace("[MESSAGE] &7Oneblock: in curand!", "[PROXY] oneblock")
+              subprocess.run(["sudo", "-n", "tee", sel_path], input=sel, text=True, capture_output=True, check=True)
+              subprocess.run(["sudo", "-n", "chown", "pterodactyl:pterodactyl", sel_path], check=True)
+              log("Updated DeluxeHub serverselector.yml: oneblock -> [PROXY] oneblock")
+              subprocess.run(["sudo", "-n", "docker", "restart", "df7b528b-6e27-4f9a-86be-d9fc813b7a81"], check=True)
+              log("Restarted Lobby")
+          else:
+              log("DeluxeHub serverselector.yml already updated or different")
 
           payload = json.dumps({
-              "name": "lobby-join-log",
+              "name": "compass-whitelist-check",
               "head_sha": os.environ["SHA"],
               "status": "completed",
               "conclusion": "success",
               "output": {
-                  "title": "Lobby Join Log",
-                  "summary": "```text\n" + log + "\n```"
+                  "title": "Compass & Whitelist Check",
+                  "summary": "```text\n" + "\n".join(lines_out) + "\n```"
               }
           }).encode("utf-8")
 
@@ -45,7 +71,7 @@ jobs:
                   "Authorization": f"Bearer {os.environ['GH_TOKEN']}",
                   "Accept": "application/vnd.github+json",
                   "Content-Type": "application/json",
-                  "User-Agent": "mcbot-lobby-log"
+                  "User-Agent": "mcbot-compass"
               },
               method="POST"
           )

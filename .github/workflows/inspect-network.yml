@@ -1,4 +1,4 @@
-name: Update Lobby ViaVersion to 5.12.4 (from OneBlock)
+name: Check OneBlock & Velocity Logs
 
 on:
   push:
@@ -11,11 +11,11 @@ permissions:
   contents: read
 
 jobs:
-  update_viaversion:
+  check_oneblock:
     runs-on: self-hosted
     timeout-minutes: 5
     steps:
-      - name: Backup Lobby ViaVersion 5.12.2, copy 5.12.4 from OneBlock, restart Lobby
+      - name: Tail OneBlock and Velocity logs
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPO: ${{ github.repository }}
@@ -25,24 +25,18 @@ jobs:
           import os, subprocess, json, urllib.request
 
           vol_base = "/var/lib/pterodactyl/volumes"
-          V_LOBBY = f"{vol_base}/df7b528b-6e27-4f9a-86be-d9fc813b7a81"
-          V_ONEB  = f"{vol_base}/12962e8c-2b72-4100-85a4-eea0b44d5b70"
-          bkp = "/var/lib/pterodactyl/backups/lobby-viaversion-old"
-
-          subprocess.run(["sudo", "-n", "mkdir", "-p", bkp], check=True)
-          subprocess.run(["sudo", "-n", "mv", f"{V_LOBBY}/plugins/ViaVersion-5.12.2.jar", f"{bkp}/ViaVersion-5.12.2.jar"], capture_output=True)
-          subprocess.run(["sudo", "-n", "cp", "-a", f"{V_ONEB}/plugins/ViaVersion-5.12.4.jar", f"{V_LOBBY}/plugins/ViaVersion-5.12.4.jar"], check=True)
-          subprocess.run(["sudo", "-n", "chown", "pterodactyl:pterodactyl", f"{V_LOBBY}/plugins/ViaVersion-5.12.4.jar"], check=True)
-          subprocess.run(["sudo", "-n", "docker", "restart", "df7b528b-6e27-4f9a-86be-d9fc813b7a81"], check=True)
+          r1 = subprocess.run(["sudo", "-n", "tail", "-n", "15", f"{vol_base}/f32ad6e8-551b-483d-bcca-fcc3fb593036/logs/latest.log"], capture_output=True, text=True)
+          r2 = subprocess.run(["sudo", "-n", "tail", "-n", "20", f"{vol_base}/12962e8c-2b72-4100-85a4-eea0b44d5b70/logs/latest.log"], capture_output=True, text=True)
+          out = "=== VELOCITY ===\n" + r1.stdout.strip() + "\n\n=== ONEBLOCK ===\n" + r2.stdout.strip()
 
           payload = json.dumps({
-              "name": "lobby-viaversion-update",
+              "name": "oneblock-live-log",
               "head_sha": os.environ["SHA"],
               "status": "completed",
               "conclusion": "success",
               "output": {
-                  "title": "Updated Lobby ViaVersion to 5.12.4",
-                  "summary": "```text\nBacked up ViaVersion-5.12.2.jar, installed ViaVersion-5.12.4.jar on Lobby, and restarted Lobby.\n```"
+                  "title": "OneBlock & Velocity Live Logs",
+                  "summary": "```text\n" + out + "\n```"
               }
           }).encode("utf-8")
 
@@ -53,7 +47,7 @@ jobs:
                   "Authorization": f"Bearer {os.environ['GH_TOKEN']}",
                   "Accept": "application/vnd.github+json",
                   "Content-Type": "application/json",
-                  "User-Agent": "mcbot-via"
+                  "User-Agent": "mcbot-ob-log"
               },
               method="POST"
           )

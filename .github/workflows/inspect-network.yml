@@ -1,4 +1,4 @@
-name: Inspect Lobby Compass & NPCs + Velocity Logs
+name: Check Velocity Connection Error
 
 on:
   push:
@@ -11,68 +11,31 @@ permissions:
   contents: read
 
 jobs:
-  inspect_lobby:
+  check_logs:
     runs-on: self-hosted
     timeout-minutes: 5
     steps:
-      - name: Check Velocity logs and Lobby DeluxeHub/FancyNpcs server targets
+      - name: Read Velocity latest.log tail
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPO: ${{ github.repository }}
           SHA: ${{ github.sha }}
         run: |
           python3 - <<'PY'
-          import os, subprocess, json, re, urllib.request
-
-          lines_out = []
-          def log(*args):
-              s = " ".join(str(a) for a in args)
-              print(s)
-              lines_out.append(s)
-
-          def run_sudo(cmd):
-              r = subprocess.run(["sudo", "-n"] + cmd, capture_output=True, text=True, timeout=15)
-              return r.returncode, r.stdout, r.stderr
+          import os, subprocess, json, urllib.request
 
           V_PROXY = "/var/lib/pterodactyl/volumes/f32ad6e8-551b-483d-bcca-fcc3fb593036"
-          V_LOBBY = "/var/lib/pterodactyl/volumes/df7b528b-6e27-4f9a-86be-d9fc813b7a81"
-
-          log("=== 1. VELOCITY RECENT LOGS ===")
-          rc, out, _ = run_sudo(["tail", "-n", "40", f"{V_PROXY}/logs/latest.log"])
-          if rc != 0:
-              rc, out, _ = run_sudo(["tail", "-n", "40", f"{V_PROXY}/proxy.log.0"])
-          log(out.strip() if out else "No velocity log found")
-
-          log("\n=== 2. LOBBY DELUXEHUB MENUS (server commands) ===")
-          rc, files, _ = run_sudo(["find", f"{V_LOBBY}/plugins/DeluxeHubReloaded", "-maxdepth", "3", "-name", "*.yml"])
-          for f in sorted(files.splitlines()):
-              rc2, content, _ = run_sudo(["cat", f])
-              if rc2 == 0:
-                  matches = [l.strip() for l in content.splitlines() if re.search(r'(?i)(server|bungee|survival|oneblock|boxpvp|lobby)', l)]
-                  if matches:
-                      log(f"File: {os.path.relpath(f, V_LOBBY)}")
-                      for m in matches[:30]:
-                          log("  ", m)
-
-          log("\n=== 3. LOBBY FANCYNPCS (server commands) ===")
-          rc, files, _ = run_sudo(["find", f"{V_LOBBY}/plugins/FancyNpcs", "-maxdepth", "3", "-name", "*.yml"])
-          for f in sorted(files.splitlines()):
-              rc2, content, _ = run_sudo(["cat", f])
-              if rc2 == 0:
-                  matches = [l.strip() for l in content.splitlines() if re.search(r'(?i)(server|send|survival|oneblock|boxpvp|lobby|action)', l)]
-                  if matches:
-                      log(f"File: {os.path.relpath(f, V_LOBBY)}")
-                      for m in matches[:30]:
-                          log("  ", m)
+          r = subprocess.run(["sudo", "-n", "tail", "-n", "60", f"{V_PROXY}/logs/latest.log"], capture_output=True, text=True, timeout=15)
+          out = r.stdout.strip() if r.returncode == 0 else r.stderr.strip()
 
           payload = json.dumps({
-              "name": "lobby-routing-check",
+              "name": "velocity-error-log",
               "head_sha": os.environ["SHA"],
               "status": "completed",
               "conclusion": "success",
               "output": {
-                  "title": "Lobby Compass/NPC & Velocity Log Check",
-                  "summary": "```text\n" + "\n".join(lines_out)[:60000] + "\n```"
+                  "title": "Velocity Connection Error Log",
+                  "summary": "```text\n" + out[:60000] + "\n```"
               }
           }).encode("utf-8")
 

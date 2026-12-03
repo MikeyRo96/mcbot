@@ -1,4 +1,4 @@
-name: Check LibreLogin NanoLimboPlugin Log
+name: Configure LibreLogin limbo & lobby to use lobby
 
 on:
   push:
@@ -11,30 +11,41 @@ permissions:
   contents: read
 
 jobs:
-  check_librelogin:
+  config_librelogin:
     runs-on: self-hosted
     timeout-minutes: 5
     steps:
-      - name: Read Velocity latest.log tail for LibreLogin/NanoLimboPlugin
+      - name: Set limbo=[lobby] and lobby=[lobby] in LibreLogin config.yml and restart Velocity
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPO: ${{ github.repository }}
           SHA: ${{ github.sha }}
         run: |
           python3 - <<'PY'
-          import os, subprocess, json, urllib.request
+          import os, subprocess, json, re, time, urllib.request
 
           V_PROXY = "/var/lib/pterodactyl/volumes/f32ad6e8-551b-483d-bcca-fcc3fb593036"
-          r = subprocess.run(["sudo", "-n", "tail", "-n", "35", f"{V_PROXY}/logs/latest.log"], capture_output=True, text=True)
+          cfg_path = f"{V_PROXY}/plugins/librelogin/config.yml"
+          r = subprocess.run(["sudo", "-n", "cat", cfg_path], capture_output=True, text=True, check=True)
+          cfg = r.stdout
+
+          # Replace limbo and lobby lists
+          cfg = re.sub(r'limbo:\s*\n(?:\s*-\s*[^\n]+\n)+', 'limbo:\n  - lobby\n', cfg)
+          cfg = re.sub(r'lobby:\s*\n(?:\s*-\s*[^\n]+\n)+', 'lobby:\n  - lobby\n', cfg)
+
+          subprocess.run(["sudo", "-n", "tee", cfg_path], input=cfg, text=True, capture_output=True, check=True)
+          subprocess.run(["sudo", "-n", "docker", "restart", "f32ad6e8-551b-483d-bcca-fcc3fb593036"], check=True)
+          time.sleep(8)
+          log_r = subprocess.run(["sudo", "-n", "tail", "-n", "20", f"{V_PROXY}/logs/latest.log"], capture_output=True, text=True)
 
           payload = json.dumps({
-              "name": "librelogin-log-check",
+              "name": "librelogin-config-fix",
               "head_sha": os.environ["SHA"],
               "status": "completed",
               "conclusion": "success",
               "output": {
-                  "title": "LibreLogin Velocity Log",
-                  "summary": "```text\n" + r.stdout.strip()[:60000] + "\n```"
+                  "title": "LibreLogin Config Fix",
+                  "summary": "```text\n" + log_r.stdout.strip()[:60000] + "\n```"
               }
           }).encode("utf-8")
 
@@ -45,7 +56,7 @@ jobs:
                   "Authorization": f"Bearer {os.environ['GH_TOKEN']}",
                   "Accept": "application/vnd.github+json",
                   "Content-Type": "application/json",
-                  "User-Agent": "mcbot-diag"
+                  "User-Agent": "mcbot-librelogin-fix"
               },
               method="POST"
           )

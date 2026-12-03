@@ -1,4 +1,4 @@
-name: Boot New Velocity, Save Default, Configure Servers
+name: Sync New Velocity forwarding.secret to Backends
 
 on:
   push:
@@ -11,18 +11,18 @@ permissions:
   contents: read
 
 jobs:
-  setup_new_velocity:
+  sync_secret:
     runs-on: self-hosted
     timeout-minutes: 5
     steps:
-      - name: Start Velocity, backup default config, configure servers & restart
+      - name: Sync Velocity forwarding.secret to Lobby, Survival, OneBlock and restart
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPO: ${{ github.repository }}
           SHA: ${{ github.sha }}
         run: |
           python3 - <<'PY'
-          import os, subprocess, json, re, time, urllib.request
+          import os, subprocess, json, re, urllib.request
 
           lines_out = []
           def log(*args):
@@ -34,52 +34,32 @@ jobs:
               r = subprocess.run(["sudo", "-n"] + cmd, capture_output=True, text=True, timeout=60)
               return r.returncode, r.stdout, r.stderr
 
-          V_PROXY = "/var/lib/pterodactyl/volumes/f32ad6e8-551b-483d-bcca-fcc3fb593036"
-          run_sudo(["docker", "restart", "f32ad6e8-551b-483d-bcca-fcc3fb593036"])
-          time.sleep(8)
-
-          ts = time.strftime("%Y%m%d-%H%M%S")
-          bkp = f"/var/lib/pterodactyl/backups/velocity-default-{ts}"
-          run_sudo(["mkdir", "-p", bkp])
-          run_sudo(["cp", "-a", f"{V_PROXY}/velocity.toml", f"{bkp}/velocity.toml"])
-          log(f"Saved default velocity.toml to {bkp}")
+          vol_base = "/var/lib/pterodactyl/volumes"
+          V_PROXY = f"{vol_base}/f32ad6e8-551b-483d-bcca-fcc3fb593036"
+          secret = run_sudo(["cat", f"{V_PROXY}/forwarding.secret"])[1].strip()
+          log(f"Read Velocity forwarding.secret (len={len(secret)})")
 
           backends = [
-              ("lobby", "df7b528b-6e27-4f9a-86be-d9fc813b7a81", 25566),
-              ("survival", "b0b4d978-4dbe-494d-be90-97913fcc3d78", 25567),
-              ("oneblock", "12962e8c-2b72-4100-85a4-eea0b44d5b70", 25569),
+              ("Lobby", f"{vol_base}/df7b528b-6e27-4f9a-86be-d9fc813b7a81", "df7b528b-6e27-4f9a-86be-d9fc813b7a81"),
+              ("Survival", f"{vol_base}/b0b4d978-4dbe-494d-be90-97913fcc3d78", "b0b4d978-4dbe-494d-be90-97913fcc3d78"),
+              ("OneBlock", f"{vol_base}/12962e8c-2b72-4100-85a4-eea0b44d5b70", "12962e8c-2b72-4100-85a4-eea0b44d5b70"),
           ]
-          ips = {}
-          for name, cid, port in backends:
-              rc, out, _ = run_sudo(["docker", "inspect", "-f", "{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}", cid])
-              ips[name] = f"{out.strip()}:{port}"
-              log(f"{name}: {ips[name]}")
 
-          rc, vtoml, _ = run_sudo(["cat", f"{V_PROXY}/velocity.toml"])
-          vtoml = re.sub(r'^(\s*online-mode\s*=\s*).*$', r'\1false', vtoml, flags=re.M)
-          vtoml = re.sub(r'^(\s*player-info-forwarding-mode\s*=\s*)"[^"]*"', r'\1"modern"', vtoml, flags=re.M)
-          for name, addr in ips.items():
-              vtoml = re.sub(rf'^(\s*{name}\s*=\s*)"[^"]*"', rf'\1"{addr}"', vtoml, flags=re.M)
-          if not re.search(r'^\s*boxpvp\s*=', vtoml, re.M):
-              vtoml = re.sub(r'^(\s*oneblock\s*=\s*"[^"]+"\s*\n)', r'\1\tboxpvp = "169.58.65.236:25572"\n', vtoml, flags=re.M)
-          vtoml = re.sub(r'^(\s*try\s*=\s*)\[[^\]]*\]', r'\1["lobby"]', vtoml, flags=re.M)
-
-          subprocess.run(["sudo", "-n", "tee", f"{V_PROXY}/velocity.toml"], input=vtoml, text=True, capture_output=True, check=True)
-          subprocess.run(["sudo", "-n", "chown", "pterodactyl:pterodactyl", f"{V_PROXY}/velocity.toml"], check=True)
-          subprocess.run(["sudo", "-n", "docker", "restart", "f32ad6e8-551b-483d-bcca-fcc3fb593036"], check=True)
-          time.sleep(8)
-
-          r_log = subprocess.run(["sudo", "-n", "tail", "-n", "20", f"{V_PROXY}/logs/latest.log"], capture_output=True, text=True)
-          log("\n=== VELOCITY LOG ===")
-          log(r_log.stdout.strip())
+          for name, vdir, cid in backends:
+              pg_path = f"{vdir}/config/paper-global.yml"
+              pg = run_sudo(["cat", pg_path])[1]
+              pg = re.sub(r"(  velocity:\s*\n(?:    [^\n]+\n)*?    secret:\s*)[^\n]*", rf"\1'{secret}'", pg)
+              subprocess.run(["sudo", "-n", "tee", pg_path], input=pg, text=True, capture_output=True, check=True)
+              rc, _, err = run_sudo(["docker", "restart", cid])
+              log(f"{name}: secret synced & restarted (rc={rc}) {err.strip()}")
 
           payload = json.dumps({
-              "name": "velocity-new-setup",
+              "name": "sync-secret-backends",
               "head_sha": os.environ["SHA"],
               "status": "completed",
               "conclusion": "success",
               "output": {
-                  "title": "New Velocity Setup",
+                  "title": "Sync forwarding.secret to Backends",
                   "summary": "```text\n" + "\n".join(lines_out)[:60000] + "\n```"
               }
           }).encode("utf-8")
@@ -91,7 +71,7 @@ jobs:
                   "Authorization": f"Bearer {os.environ['GH_TOKEN']}",
                   "Accept": "application/vnd.github+json",
                   "Content-Type": "application/json",
-                  "User-Agent": "mcbot-new-velocity"
+                  "User-Agent": "mcbot-secret-sync"
               },
               method="POST"
           )

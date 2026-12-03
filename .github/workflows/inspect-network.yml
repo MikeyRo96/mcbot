@@ -1,4 +1,4 @@
-name: Live Console Status Check
+name: Check Velocity & Survival Switch Error
 
 on:
   push:
@@ -11,11 +11,11 @@ permissions:
   contents: read
 
 jobs:
-  live_status:
+  check_switch:
     runs-on: self-hosted
     timeout-minutes: 5
     steps:
-      - name: Check live logs of Velocity, Lobby, Survival, OneBlock
+      - name: Read Velocity and Survival logs
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPO: ${{ github.repository }}
@@ -25,25 +25,18 @@ jobs:
           import os, subprocess, json, urllib.request
 
           vol_base = "/var/lib/pterodactyl/volumes"
-          servers = [
-              ("VELOCITY", f"{vol_base}/f32ad6e8-551b-483d-bcca-fcc3fb593036"),
-              ("LOBBY", f"{vol_base}/df7b528b-6e27-4f9a-86be-d9fc813b7a81"),
-              ("SURVIVAL", f"{vol_base}/b0b4d978-4dbe-494d-be90-97913fcc3d78"),
-              ("ONEBLOCK", f"{vol_base}/12962e8c-2b72-4100-85a4-eea0b44d5b70"),
-          ]
-          out = []
-          for name, vdir in servers:
-              r = subprocess.run(["sudo", "-n", "tail", "-n", "8", f"{vdir}/logs/latest.log"], capture_output=True, text=True)
-              out.append(f"=== {name} ===\n{r.stdout.strip()}")
+          r1 = subprocess.run(["sudo", "-n", "tail", "-n", "20", f"{vol_base}/f32ad6e8-551b-483d-bcca-fcc3fb593036/logs/latest.log"], capture_output=True, text=True)
+          r2 = subprocess.run(["sudo", "-n", "tail", "-n", "20", f"{vol_base}/b0b4d978-4dbe-494d-be90-97913fcc3d78/logs/latest.log"], capture_output=True, text=True)
+          out = "=== VELOCITY ===\n" + r1.stdout.strip() + "\n\n=== SURVIVAL ===\n" + r2.stdout.strip()
 
           payload = json.dumps({
-              "name": "live-console-status",
+              "name": "switch-error-diag",
               "head_sha": os.environ["SHA"],
               "status": "completed",
               "conclusion": "success",
               "output": {
-                  "title": "Live Console Status",
-                  "summary": "```text\n" + "\n\n".join(out)[:60000] + "\n```"
+                  "title": "Velocity & Survival Switch Diagnostics",
+                  "summary": "```text\n" + out[:60000] + "\n```"
               }
           }).encode("utf-8")
 
@@ -54,7 +47,7 @@ jobs:
                   "Authorization": f"Bearer {os.environ['GH_TOKEN']}",
                   "Accept": "application/vnd.github+json",
                   "Content-Type": "application/json",
-                  "User-Agent": "mcbot-live"
+                  "User-Agent": "mcbot-diag"
               },
               method="POST"
           )

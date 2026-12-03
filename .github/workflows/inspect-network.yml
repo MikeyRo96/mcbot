@@ -1,4 +1,4 @@
-name: Install NanoLimboPlugin & Configure LibreLogin Properly
+name: Clean Velocity Plugins (Remove Incompatible NanoLimbo/LibreLogin)
 
 on:
   push:
@@ -11,63 +11,37 @@ permissions:
   contents: read
 
 jobs:
-  setup_limbo:
+  clean_plugins:
     runs-on: self-hosted
     timeout-minutes: 5
     steps:
-      - name: Install NanoLimboPlugin-Velocity, configure LibreLogin limbo=[limbo] lobby=[lobby], restart Velocity
+      - name: Move NanoLimboPlugin & LibreLogin to backup and restart Velocity
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPO: ${{ github.repository }}
           SHA: ${{ github.sha }}
         run: |
           python3 - <<'PY'
-          import os, subprocess, json, re, time, urllib.request
-
-          lines_out = []
-          def log(*args):
-              s = " ".join(str(a) for a in args)
-              print(s)
-              lines_out.append(s)
-
-          def run_sudo(cmd):
-              r = subprocess.run(["sudo", "-n"] + cmd, capture_output=True, text=True, timeout=60)
-              return r.returncode, r.stdout, r.stderr
+          import os, subprocess, json, time, urllib.request
 
           V_PROXY = "/var/lib/pterodactyl/volumes/f32ad6e8-551b-483d-bcca-fcc3fb593036"
+          bkp = "/var/lib/pterodactyl/backups/velocity-incompatible-auth"
+          subprocess.run(["sudo", "-n", "mkdir", "-p", bkp], check=True)
+          for f in ["NanoLimboPlugin.jar", "LibreLogin.jar"]:
+              subprocess.run(["sudo", "-n", "mv", f"{V_PROXY}/plugins/{f}", f"{bkp}/{f}"], capture_output=True)
 
-          # Download NanoLimboPlugin from GitHub releases API
-          rel = json.loads(urllib.request.urlopen("https://api.github.com/repos/bivashy/NanoLimboPlugin/releases/latest", timeout=15).read())
-          jar_url = next(a["browser_download_url"] for a in rel["assets"] if "velocity" in a["name"].lower() and a["name"].endswith(".jar"))
-          rc, _, err = run_sudo(["curl", "-fsSL", "-L", "-o", f"{V_PROXY}/plugins/NanoLimboPlugin.jar", jar_url])
-          log(f"Downloaded NanoLimboPlugin.jar ({jar_url}): rc={rc} {err.strip()}")
-          run_sudo(["chown", "-R", "pterodactyl:pterodactyl", f"{V_PROXY}/plugins"])
-
-          # Update LibreLogin config.conf: limbo = ["limbo"], lobby = ["lobby"]
-          cfg_path = f"{V_PROXY}/plugins/librelogin/config.conf"
-          rc, cfg, _ = run_sudo(["cat", cfg_path])
-          if rc == 0:
-              cfg = re.sub(r'limbo\s*=\s*\[[^\]]*\]', 'limbo = ["limbo"]', cfg)
-              cfg = re.sub(r'lobby\s*=\s*\[[^\]]*\]', 'lobby = ["lobby"]', cfg)
-              subprocess.run(["sudo", "-n", "tee", cfg_path], input=cfg, text=True, capture_output=True, check=True)
-              log("Updated LibreLogin config.conf: limbo=[\"limbo\"], lobby=[\"lobby\"]")
-
-          rc, _, err = run_sudo(["docker", "restart", "f32ad6e8-551b-483d-bcca-fcc3fb593036"])
-          log(f"Restart Velocity: rc={rc} {err.strip()}")
-          time.sleep(10)
-
-          rc_l, log_out, _ = run_sudo(["tail", "-n", "30", f"{V_PROXY}/logs/latest.log"])
-          log("\n=== VELOCITY LOG ===")
-          log(log_out.strip())
+          subprocess.run(["sudo", "-n", "docker", "restart", "f32ad6e8-551b-483d-bcca-fcc3fb593036"], check=True)
+          time.sleep(8)
+          r = subprocess.run(["sudo", "-n", "tail", "-n", "20", f"{V_PROXY}/logs/latest.log"], capture_output=True, text=True)
 
           payload = json.dumps({
-              "name": "nanolimbo-librelogin-setup",
+              "name": "velocity-clean-boot",
               "head_sha": os.environ["SHA"],
               "status": "completed",
               "conclusion": "success",
               "output": {
-                  "title": "NanoLimboPlugin & LibreLogin Setup",
-                  "summary": "```text\n" + "\n".join(lines_out)[:60000] + "\n```"
+                  "title": "Velocity Clean Boot Log",
+                  "summary": "```text\n" + r.stdout.strip()[:60000] + "\n```"
               }
           }).encode("utf-8")
 
@@ -78,7 +52,7 @@ jobs:
                   "Authorization": f"Bearer {os.environ['GH_TOKEN']}",
                   "Accept": "application/vnd.github+json",
                   "Content-Type": "application/json",
-                  "User-Agent": "mcbot-limbo"
+                  "User-Agent": "mcbot-clean"
               },
               method="POST"
           )

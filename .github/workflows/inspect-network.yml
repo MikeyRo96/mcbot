@@ -1,4 +1,4 @@
-name: Optimize Velocity Join Latency
+name: Start Velocity, Lobby & OneBlock
 
 on:
   push:
@@ -11,41 +11,41 @@ permissions:
   contents: read
 
 jobs:
-  optimize_velocity:
+  start_all:
     runs-on: self-hosted
     timeout-minutes: 5
     steps:
-      - name: Enable tcp-fast-open=true and login-ratelimit=0 in velocity.toml and restart Velocity
+      - name: Start Velocity, Lobby, and OneBlock containers
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPO: ${{ github.repository }}
           SHA: ${{ github.sha }}
         run: |
           python3 - <<'PY'
-          import os, subprocess, json, re, time, urllib.request
+          import os, subprocess, json, time, urllib.request
 
-          V_PROXY = "/var/lib/pterodactyl/volumes/f32ad6e8-551b-483d-bcca-fcc3fb593036"
-          v_path = f"{V_PROXY}/velocity.toml"
-          vtoml = subprocess.run(["sudo", "-n", "cat", v_path], capture_output=True, text=True, check=True).stdout
+          lines_out = []
+          for name, cid in [
+              ("Lobby", "df7b528b-6e27-4f9a-86be-d9fc813b7a81"),
+              ("OneBlock", "12962e8c-2b72-4100-85a4-eea0b44d5b70"),
+              ("Velocity", "f32ad6e8-551b-483d-bcca-fcc3fb593036"),
+          ]:
+              r = subprocess.run(["sudo", "-n", "docker", "start", cid], capture_output=True, text=True, timeout=30)
+              lines_out.append(f"Start {name}: rc={r.returncode} {r.stderr.strip()}")
 
-          vtoml = re.sub(r'^(\s*tcp-fast-open\s*=\s*).*$', r'\1true', vtoml, flags=re.M)
-          vtoml = re.sub(r'^(\s*login-ratelimit\s*=\s*).*$', r'\10', vtoml, flags=re.M)
-          vtoml = re.sub(r'^(\s*compression-threshold\s*=\s*).*$', r'\1256', vtoml, flags=re.M)
-
-          subprocess.run(["sudo", "-n", "tee", v_path], input=vtoml, text=True, capture_output=True, check=True)
-          subprocess.run(["sudo", "-n", "chown", "pterodactyl:pterodactyl", v_path], check=True)
-          subprocess.run(["sudo", "-n", "docker", "restart", "f32ad6e8-551b-483d-bcca-fcc3fb593036"], check=True)
           time.sleep(5)
-          r = subprocess.run(["sudo", "-n", "tail", "-n", "10", f"{V_PROXY}/logs/latest.log"], capture_output=True, text=True)
+          ps = subprocess.run(["sudo", "-n", "docker", "ps", "--format", "{{.Names}} | {{.Status}}"], capture_output=True, text=True)
+          lines_out.append("\n=== DOCKER PS ===")
+          lines_out.append(ps.stdout.strip())
 
           payload = json.dumps({
-              "name": "velocity-latency-opt",
+              "name": "start-all-servers",
               "head_sha": os.environ["SHA"],
               "status": "completed",
               "conclusion": "success",
               "output": {
-                  "title": "Velocity Latency Optimization",
-                  "summary": "```text\n" + r.stdout.strip()[:60000] + "\n```"
+                  "title": "Start All Servers",
+                  "summary": "```text\n" + "\n".join(lines_out)[:60000] + "\n```"
               }
           }).encode("utf-8")
 
@@ -56,7 +56,7 @@ jobs:
                   "Authorization": f"Bearer {os.environ['GH_TOKEN']}",
                   "Accept": "application/vnd.github+json",
                   "Content-Type": "application/json",
-                  "User-Agent": "mcbot-opt"
+                  "User-Agent": "mcbot-starter"
               },
               method="POST"
           )

@@ -1,4 +1,4 @@
-name: Translate All 32 FancyHolograms JSONs (Including Small Caps) & Restart
+name: Translate All 32 FancyHolograms JSONs (with sudo find) & Restart
 
 on:
   push:
@@ -11,20 +11,21 @@ permissions:
   contents: read
 
 jobs:
-  tr_fh_all:
+  tr_fh_all_sudo:
     runs-on: self-hosted
     timeout-minutes: 5
     steps:
-      - name: Translate all FancyHolograms migrated/*.json (Small Caps + Normal) and restart OneBlock
+      - name: Translate all FancyHolograms migrated/*.json using sudo find and restart OneBlock
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPO: ${{ github.repository }}
           SHA: ${{ github.sha }}
         run: |
           python3 - <<'PY'
-          import os, subprocess, json, re, glob, urllib.request
+          import os, subprocess, json, re, urllib.request
 
           HDIR = "/var/lib/pterodactyl/volumes/12962e8c-2b72-4100-85a4-eea0b44d5b70/plugins/FancyHolograms/data/holograms/migrated"
+          files = subprocess.run(["sudo", "-n", "find", HDIR, "-maxdepth", "1", "-name", "*.json"], capture_output=True, text=True, check=True).stdout.splitlines()
 
           SC_MAP = str.maketrans(
               "ᴀʙᴄᴅᴇꜰɢʜɪᴊᴋʟᴍɴᴏᴘǫʀsᴛᴜᴠᴡxʏᴢ",
@@ -73,7 +74,6 @@ jobs:
           ]
 
           def tr_line(line):
-              # Preserve placeholders %...%
               parts = re.split(r'(%[^%]+%)', line)
               out = []
               for i, part in enumerate(parts):
@@ -87,7 +87,7 @@ jobs:
               return "".join(out)
 
           count = 0
-          for p in glob.glob(f"{HDIR}/*.json"):
+          for p in files:
               raw = subprocess.run(["sudo", "-n", "cat", p], capture_output=True, text=True).stdout
               data = json.loads(raw)
               changed = False
@@ -107,13 +107,13 @@ jobs:
           subprocess.run(["sudo", "-n", "docker", "restart", "12962e8c-2b72-4100-85a4-eea0b44d5b70"], check=True)
 
           payload = json.dumps({
-              "name": "fh-json-tr2",
+              "name": "fh-json-tr3",
               "head_sha": os.environ["SHA"],
               "status": "completed",
               "conclusion": "success",
               "output": {
-                  "title": "FancyHolograms Translated (Small Caps + Normal)",
-                  "summary": f"```text\nTranslated {count} FancyHolograms JSON files and restarted OneBlock.\n```"
+                  "title": "FancyHolograms Translated (sudo find)",
+                  "summary": f"```text\nFound {len(files)} files, translated {count} FancyHolograms JSON files and restarted OneBlock.\n```"
               }
           }).encode("utf-8")
 
@@ -124,7 +124,7 @@ jobs:
                   "Authorization": f"Bearer {os.environ['GH_TOKEN']}",
                   "Accept": "application/vnd.github+json",
                   "Content-Type": "application/json",
-                  "User-Agent": "mcbot-fh-tr2"
+                  "User-Agent": "mcbot-fh-tr3"
               },
               method="POST"
           )

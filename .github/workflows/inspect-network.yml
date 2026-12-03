@@ -1,4 +1,4 @@
-name: Find Domain & Brand Across OneBlock & Lobby
+name: Set Viper-Mc Branding & Domain Across OneBlock
 
 on:
   push:
@@ -11,43 +11,65 @@ permissions:
   contents: read
 
 jobs:
-  find_brand:
+  brand_ob:
     runs-on: self-hosted
     timeout-minutes: 5
     steps:
-      - name: Check domain/brand in Lobby and OneBlock configs
+      - name: Update AtomatrixCore, MiniMOTD, TAB, Holograms, Menus, Announcements with Viper-Mc & play.viper-mc.xyz
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPO: ${{ github.repository }}
           SHA: ${{ github.sha }}
         run: |
           python3 - <<'PY'
-          import os, subprocess, json, urllib.request
+          import os, subprocess, json, re, glob, urllib.request
 
-          V_LOBBY = "/var/lib/pterodactyl/volumes/df7b528b-6e27-4f9a-86be-d9fc813b7a81"
-          V_ONEB  = "/var/lib/pterodactyl/volumes/12962e8c-2b72-4100-85a4-eea0b44d5b70"
+          V_ONEB = "/var/lib/pterodactyl/volumes/12962e8c-2b72-4100-85a4-eea0b44d5b70"
 
-          def sh(cmd):
-              return subprocess.run(cmd, capture_output=True, text=True).stdout.strip()
+          REPL = [
+              ("atomatrix.gg", "play.viper-mc.xyz"),
+              ("store.example.net", "store.viper-mc.xyz"),
+              ("store.example.com", "store.viper-mc.xyz"),
+              ("play.example.com", "play.viper-mc.xyz"),
+              ("discord.gg/example", "discord.gg/vipermc"),
+              ("Atomatrix", "Viper-Mc"),
+          ]
 
-          lobby_tab = sh(["sudo", "-n", "grep", "-iE", "viper|play\\.|\\.ro|\\.net|\\.com|discord", f"{V_LOBBY}/plugins/TAB/config.yml"])
-          ob_tab = sh(["sudo", "-n", "head", "-n", "40", f"{V_ONEB}/plugins/TAB/config.yml"])
-          ob_motd = sh(["sudo", "-n", "cat", f"{V_ONEB}/plugins/MiniMOTD/main.conf"])
+          def patch_file(path):
+              if not os.path.exists(path):
+                  return False
+              raw = subprocess.run(["sudo", "-n", "cat", path], capture_output=True, text=True).stdout
+              new = raw
+              for a, b in REPL:
+                  new = re.sub(re.escape(a), b, new, flags=re.IGNORECASE)
+              if new != raw:
+                  subprocess.run(["sudo", "-n", "tee", path], input=new, text=True, capture_output=True, check=True)
+                  subprocess.run(["sudo", "-n", "chown", "pterodactyl:pterodactyl", path], check=True)
+                  return True
+              return False
 
-          out = (
-              "=== LOBBY TAB ===\n" + lobby_tab[:3000] +
-              "\n\n=== ONEBLOCK TAB ===\n" + ob_tab[:3000] +
-              "\n\n=== ONEBLOCK MINIMOTD ===\n" + ob_motd[:2000]
-          )
+          changed = 0
+          for p in (
+              [f"{V_ONEB}/plugins/AtomatrixCore/config.yml",
+               f"{V_ONEB}/plugins/MiniMOTD/main.conf",
+               f"{V_ONEB}/plugins/TAB/config.yml",
+               f"{V_ONEB}/plugins/Infiniteannouncements/config.yml"] +
+              glob.glob(f"{V_ONEB}/plugins/FancyHolograms/data/*.yml") +
+              glob.glob(f"{V_ONEB}/plugins/DeluxeMenus/gui_menus/*.yml")
+          ):
+              if patch_file(p):
+                  changed += 1
+
+          subprocess.run(["sudo", "-n", "docker", "restart", "12962e8c-2b72-4100-85a4-eea0b44d5b70"], check=True)
 
           payload = json.dumps({
-              "name": "brand-check",
+              "name": "ob-brand-apply",
               "head_sha": os.environ["SHA"],
               "status": "completed",
               "conclusion": "success",
               "output": {
-                  "title": "Brand & Domain Check",
-                  "summary": "```text\n" + out[:60000] + "\n```"
+                  "title": "Viper-Mc Branding Applied to OneBlock",
+                  "summary": f"```text\nUpdated {changed} config/menu/hologram files on OneBlock with Viper-Mc, play.viper-mc.xyz, store.viper-mc.xyz, discord.gg/vipermc and restarted OneBlock.\n```"
               }
           }).encode("utf-8")
 
@@ -58,7 +80,7 @@ jobs:
                   "Authorization": f"Bearer {os.environ['GH_TOKEN']}",
                   "Accept": "application/vnd.github+json",
                   "Content-Type": "application/json",
-                  "User-Agent": "mcbot-brand"
+                  "User-Agent": "mcbot-ob-brand"
               },
               method="POST"
           )

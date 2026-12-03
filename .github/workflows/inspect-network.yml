@@ -36,13 +36,11 @@ jobs:
 
           V_PROXY = "/var/lib/pterodactyl/volumes/f32ad6e8-551b-483d-bcca-fcc3fb593036"
 
-          # Download NanoLimboPlugin-Velocity.jar
-          rc, _, err = run_sudo([
-              "curl", "-fsSL", "-L",
-              "-o", f"{V_PROXY}/plugins/NanoLimboPlugin-Velocity.jar",
-              "https://github.com/bivashy/NanoLimboPlugin/releases/latest/download/NanoLimboPlugin-Velocity.jar"
-          ])
-          log(f"Downloaded NanoLimboPlugin-Velocity.jar: rc={rc} {err.strip()}")
+          # Download NanoLimboPlugin from GitHub releases API
+          rel = json.loads(urllib.request.urlopen("https://api.github.com/repos/bivashy/NanoLimboPlugin/releases/latest", timeout=15).read())
+          jar_url = next(a["browser_download_url"] for a in rel["assets"] if a["name"].endswith(".jar"))
+          rc, _, err = run_sudo(["curl", "-fsSL", "-L", "-o", f"{V_PROXY}/plugins/NanoLimboPlugin.jar", jar_url])
+          log(f"Downloaded NanoLimboPlugin.jar ({jar_url}): rc={rc} {err.strip()}")
           run_sudo(["chown", "-R", "pterodactyl:pterodactyl", f"{V_PROXY}/plugins"])
 
           # Update LibreLogin config.conf: limbo = ["limbo"], lobby = ["lobby"]

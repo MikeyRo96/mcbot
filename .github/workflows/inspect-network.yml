@@ -1,4 +1,4 @@
-name: Read & Translate spawn-text.json Completely
+name: Translate "Start your adventure" in spawn-text.json & Restart OneBlock
 
 on:
   push:
@@ -11,11 +11,11 @@ permissions:
   contents: read
 
 jobs:
-  tr_spawn_text:
+  tr_start_adv:
     runs-on: self-hosted
     timeout-minutes: 5
     steps:
-      - name: Read spawn-text.json and translate all English lines to Romanian
+      - name: Translate spawn-text.json and restart OneBlock
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPO: ${{ github.repository }}
@@ -27,22 +27,21 @@ jobs:
           CID = "12962e8c-2b72-4100-85a4-eea0b44d5b70"
           P = f"/var/lib/pterodactyl/volumes/{CID}/plugins/FancyHolograms/data/holograms/migrated/spawn-text.json"
 
+          subprocess.run(["sudo", "-n", "docker", "stop", CID], check=True)
           raw = subprocess.run(["sudo", "-n", "cat", P], capture_output=True, text=True).stdout
           data = json.loads(raw)
 
           REPL = [
-              ("Get started on your island:", "Începe-ți aventura pe insulă:"),
-              ("Create your island", "Creează-ți insula"),
-              ("View island commands", "Vezi comenzile insulei"),
-              ("Visit the shop", "Vizitează magazinul"),
-              ("Need help?", "Ai nevoie de ajutor?"),
-              ("Join our Discord", "Intră pe Discord"),
-              ("Store:", "Magazin:"),
-              ("Website:", "Site:"),
-              ("Players online:", "Jucători online:"),
-              ("Use /is to start!", "Folosește /is pentru a începe!"),
-              ("Use /help for commands", "Folosește /help pentru comenzi"),
-              ("Have fun!", "Distracție plăcută!"),
+              ("Start your adventure", "Începe-ți aventura"),
+              ("by creating your island", "creându-ți insula"),
+              ("by your island", "pe insula ta"),
+              ("your island", "insula ta"),
+              ("with /ob", "cu /ob"),
+              ("with /is", "cu /is"),
+              ("with", "cu"),
+              ("for more info", "pentru mai multe informații"),
+              ("more info", "mai multe informații"),
+              ("commands", "comenzi"),
           ]
 
           for item in data:
@@ -57,14 +56,15 @@ jobs:
 
           subprocess.run(["sudo", "-n", "tee", P], input=json.dumps(data, indent=2, ensure_ascii=False), text=True, capture_output=True, check=True)
           subprocess.run(["sudo", "-n", "chown", "pterodactyl:pterodactyl", P], check=True)
+          subprocess.run(["sudo", "-n", "docker", "start", CID], check=True)
 
           payload = json.dumps({
-              "name": "spawn-text-tr",
+              "name": "spawn-text-tr2",
               "head_sha": os.environ["SHA"],
               "status": "completed",
               "conclusion": "success",
               "output": {
-                  "title": "spawn-text.json",
+                  "title": "spawn-text.json Translated & OneBlock Restarted",
                   "summary": "```json\n" + json.dumps(data, indent=2, ensure_ascii=False)[:60000] + "\n```"
               }
           }).encode("utf-8")
@@ -76,7 +76,7 @@ jobs:
                   "Authorization": f"Bearer {os.environ['GH_TOKEN']}",
                   "Accept": "application/vnd.github+json",
                   "Content-Type": "application/json",
-                  "User-Agent": "mcbot-st"
+                  "User-Agent": "mcbot-st2"
               },
               method="POST"
           )

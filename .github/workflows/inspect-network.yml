@@ -1,4 +1,4 @@
-name: Update Lobby ViaBackwards to 5.12.4 (for 1.21.4 clients)
+name: Check OneBlock ViaVersion/ViaBackwards Load Status
 
 on:
   push:
@@ -11,11 +11,11 @@ permissions:
   contents: read
 
 jobs:
-  update_viabackwards:
+  check_ob_via:
     runs-on: self-hosted
     timeout-minutes: 5
     steps:
-      - name: Backup Lobby ViaBackwards 5.12.2, copy 5.12.4 from OneBlock, restart Lobby
+      - name: Grep ViaVersion/ViaBackwards in OneBlock latest.log
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPO: ${{ github.repository }}
@@ -24,25 +24,18 @@ jobs:
           python3 - <<'PY'
           import os, subprocess, json, urllib.request
 
-          vol_base = "/var/lib/pterodactyl/volumes"
-          V_LOBBY = f"{vol_base}/df7b528b-6e27-4f9a-86be-d9fc813b7a81"
-          V_ONEB  = f"{vol_base}/12962e8c-2b72-4100-85a4-eea0b44d5b70"
-          bkp = "/var/lib/pterodactyl/backups/lobby-viaversion-old"
-
-          subprocess.run(["sudo", "-n", "mkdir", "-p", bkp], check=True)
-          subprocess.run(["sudo", "-n", "mv", f"{V_LOBBY}/plugins/ViaBackwards-5.12.2.jar", f"{bkp}/ViaBackwards-5.12.2.jar"], capture_output=True)
-          subprocess.run(["sudo", "-n", "cp", "-a", f"{V_ONEB}/plugins/ViaBackwards-5.12.4.jar", f"{V_LOBBY}/plugins/ViaBackwards-5.12.4.jar"], check=True)
-          subprocess.run(["sudo", "-n", "chown", "pterodactyl:pterodactyl", f"{V_LOBBY}/plugins/ViaBackwards-5.12.4.jar"], check=True)
-          subprocess.run(["sudo", "-n", "docker", "restart", "df7b528b-6e27-4f9a-86be-d9fc813b7a81"], check=True)
+          V_ONEB = "/var/lib/pterodactyl/volumes/12962e8c-2b72-4100-85a4-eea0b44d5b70"
+          r = subprocess.run(["sudo", "-n", "grep", "-iE", "viaversion|viabackwards|outdated|unsupported", f"{V_ONEB}/logs/latest.log"], capture_output=True, text=True)
+          out = r.stdout.strip() or "No matches"
 
           payload = json.dumps({
-              "name": "lobby-viabackwards-update",
+              "name": "ob-via-check",
               "head_sha": os.environ["SHA"],
               "status": "completed",
               "conclusion": "success",
               "output": {
-                  "title": "Updated Lobby ViaBackwards to 5.12.4",
-                  "summary": "```text\nBacked up ViaBackwards-5.12.2.jar, installed ViaBackwards-5.12.4.jar on Lobby, and restarted Lobby.\n```"
+                  "title": "OneBlock ViaVersion Check",
+                  "summary": "```text\n" + out[:60000] + "\n```"
               }
           }).encode("utf-8")
 
@@ -53,7 +46,7 @@ jobs:
                   "Authorization": f"Bearer {os.environ['GH_TOKEN']}",
                   "Accept": "application/vnd.github+json",
                   "Content-Type": "application/json",
-                  "User-Agent": "mcbot-viabackwards"
+                  "User-Agent": "mcbot-ob-via"
               },
               method="POST"
           )

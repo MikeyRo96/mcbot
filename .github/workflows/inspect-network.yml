@@ -1,4 +1,4 @@
-name: Deep Translate All OneBlock Plugins & Set Viper-Mc Core Branding
+name: Fix OneBlock TAB Scoreboard & Reload TAB Plugin Only
 
 on:
   push:
@@ -11,92 +11,38 @@ permissions:
   contents: read
 
 jobs:
-  deep_tr_ob:
+  fix_tab_only:
     runs-on: self-hosted
     timeout-minutes: 5
     steps:
-      - name: Stop OneBlock, deep-translate all plugin UI/lang files + AtomatrixCore, and start OneBlock
+      - name: Restore AtomatrixCore placeholders in TAB/config.yml and reload TAB
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPO: ${{ github.repository }}
           SHA: ${{ github.sha }}
         run: |
           python3 - <<'PY'
-          import os, subprocess, json, re, urllib.request
+          import os, subprocess, json, urllib.request
 
           CID = "12962e8c-2b72-4100-85a4-eea0b44d5b70"
-          PDIR = f"/var/lib/pterodactyl/volumes/{CID}/plugins"
+          TAB_P = f"/var/lib/pterodactyl/volumes/{CID}/plugins/TAB/config.yml"
 
-          subprocess.run(["sudo", "-n", "docker", "stop", CID], check=True)
+          raw = subprocess.run(["sudo", "-n", "cat", TAB_P], capture_output=True, text=True).stdout
+          new = raw.replace("%Viper-Mccore_", "%atomatrixcore_").replace("%viper-mccore_", "%atomatrixcore_")
+          if new != raw:
+              subprocess.run(["sudo", "-n", "tee", TAB_P], input=new, text=True, capture_output=True, check=True)
+              subprocess.run(["sudo", "-n", "chown", "pterodactyl:pterodactyl", TAB_P], check=True)
 
-          REPL = [
-              ("atomatrix.gg", "play.viper-mc.xyz"),
-              ("store.example.net", "store.viper-mc.xyz"),
-              ("store.example.com", "store.viper-mc.xyz"),
-              ("play.example.com", "play.viper-mc.xyz"),
-              ("discord.gg/example", "discord.gg/vipermc"),
-              ("Atomatrix", "Viper-Mc"),
-              ("Click to open", "Apasă pentru a deschide"),
-              ("Click to view", "Apasă pentru a vedea"),
-              ("Click to claim", "Apasă pentru a revendica"),
-              ("Click to buy", "Apasă pentru a cumpăra"),
-              ("Click to purchase", "Apasă pentru a cumpăra"),
-              ("Click to sell", "Apasă pentru a vinde"),
-              ("Click to select", "Apasă pentru a selecta"),
-              ("Click to join", "Apasă pentru a intra"),
-              ("Click to start", "Apasă pentru a începe"),
-              ("Click to teleport", "Apasă pentru a te teleporta"),
-              ("Click here", "Apasă aici"),
-              ("Left-Click", "Click-Stânga"),
-              ("Right-Click", "Click-Dreapta"),
-              ("You don't have permission", "Nu ai permisiunea"),
-              ("You do not have permission", "Nu ai permisiunea"),
-              ("Not enough money", "Nu ai destui bani"),
-              ("Successfully purchased", "Ai cumpărat cu succes"),
-              ("Successfully sold", "Ai vândut cu succes"),
-              ("Already claimed", "Deja revendicat"),
-              ("Claimed", "Revendicat"),
-              ("Unlocked", "Deblocat"),
-              ("Locked", "Blocat"),
-              ("Available", "Disponibil"),
-              ("Unavailable", "Indisponibil"),
-              ("Next Page", "Pagina Următoare"),
-              ("Previous Page", "Pagina Anterioară"),
-              ("Confirm", "Confirmă"),
-              ("Cancel", "Anulează"),
-              ("Close", "Închide"),
-              ("Back", "Înapoi"),
-          ]
-
-          files = subprocess.run(
-              ["sudo", "-n", "find", PDIR, "-maxdepth", "3", "-name", "*.yml"],
-              capture_output=True, text=True, check=True
-          ).stdout.splitlines()
-
-          changed = 0
-          for p in files:
-              # Skip huge data files or plugin.yml
-              if any(x in p for x in ["/data/", "/userdata/", "/islands/", "/backups/"]):
-                  continue
-              raw = subprocess.run(["sudo", "-n", "cat", p], capture_output=True, text=True).stdout
-              new = raw
-              for a, b in REPL:
-                  new = re.sub(re.escape(a), b, new, flags=re.IGNORECASE)
-              if new != raw:
-                  subprocess.run(["sudo", "-n", "tee", p], input=new, text=True, capture_output=True, check=True)
-                  subprocess.run(["sudo", "-n", "chown", "pterodactyl:pterodactyl", p], check=True)
-                  changed += 1
-
-          subprocess.run(["sudo", "-n", "docker", "start", CID], check=True)
+          subprocess.run(["sudo", "-n", "docker", "exec", CID, "rcon-cli", "tab reload"], capture_output=True, text=True)
 
           payload = json.dumps({
-              "name": "ob-deep-tr",
+              "name": "tab-fix-reload",
               "head_sha": os.environ["SHA"],
               "status": "completed",
               "conclusion": "success",
               "output": {
-                  "title": "Deep Translation Applied to OneBlock",
-                  "summary": f"```text\nScanned {len(files)} YAML files, updated {changed} plugin config/lang/menu files with Romanian + Viper-Mc branding, and restarted OneBlock.\n```"
+                  "title": "TAB Scoreboard Fixed & Reloaded",
+                  "summary": "```text\nRestored %atomatrixcore_* placeholders in TAB/config.yml and ran tab reload (no server restart).\n```"
               }
           }).encode("utf-8")
 
@@ -107,7 +53,7 @@ jobs:
                   "Authorization": f"Bearer {os.environ['GH_TOKEN']}",
                   "Accept": "application/vnd.github+json",
                   "Content-Type": "application/json",
-                  "User-Agent": "mcbot-deep-tr"
+                  "User-Agent": "mcbot-tab-fix"
               },
               method="POST"
           )

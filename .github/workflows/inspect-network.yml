@@ -1,4 +1,4 @@
-name: Fix spigot.yml bungeecord=false for Velocity Modern Forwarding
+name: Fix Velocity IPs & Verify
 
 on:
   push:
@@ -11,18 +11,18 @@ permissions:
   contents: read
 
 jobs:
-  fix_spigot:
+  fix_ips:
     runs-on: self-hosted
     timeout-minutes: 5
     steps:
-      - name: Set bungeecord=false in spigot.yml on Lobby, Survival, OneBlock and restart
+      - name: Sync current Docker IPs into velocity.toml and restart Velocity
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPO: ${{ github.repository }}
           SHA: ${{ github.sha }}
         run: |
           python3 - <<'PY'
-          import os, subprocess, json, re, urllib.request
+          import os, subprocess, json, re, time, urllib.request
 
           lines_out = []
           def log(*args):
@@ -31,33 +31,47 @@ jobs:
               lines_out.append(s)
 
           def run_sudo(cmd):
-              r = subprocess.run(["sudo", "-n"] + cmd, capture_output=True, text=True, timeout=60)
+              r = subprocess.run(["sudo", "-n"] + cmd, capture_output=True, text=True, timeout=20)
               return r.returncode, r.stdout, r.stderr
 
-          vol_base = "/var/lib/pterodactyl/volumes"
-          servers = [
-              ("Lobby", "df7b528b-6e27-4f9a-86be-d9fc813b7a81"),
-              ("Survival", "b0b4d978-4dbe-494d-be90-97913fcc3d78"),
-              ("OneBlock", "12962e8c-2b72-4100-85a4-eea0b44d5b70"),
+          V_PROXY = "/var/lib/pterodactyl/volumes/f32ad6e8-551b-483d-bcca-fcc3fb593036"
+          backends = [
+              ("lobby", "df7b528b-6e27-4f9a-86be-d9fc813b7a81", 25566),
+              ("survival", "b0b4d978-4dbe-494d-be90-97913fcc3d78", 25567),
+              ("oneblock", "12962e8c-2b72-4100-85a4-eea0b44d5b70", 25569),
           ]
 
-          for name, cid in servers:
-              sp_path = f"{vol_base}/{cid}/spigot.yml"
-              rc, content, _ = run_sudo(["cat", sp_path])
-              if rc == 0:
-                  new_content = re.sub(r'^(\s*bungeecord:\s*)true\s*$', r'\1false', content, flags=re.M)
-                  p = subprocess.run(["sudo", "-n", "tee", sp_path], input=new_content, text=True, capture_output=True, timeout=20)
-                  log(f"{name} spigot.yml bungeecord=false: rc={p.returncode}")
-              rc_r, _, err_r = run_sudo(["docker", "restart", cid])
-              log(f"Restart {name}: rc={rc_r} {err_r.strip()}")
+          ips = {}
+          for name, cid, port in backends:
+              rc, out, _ = run_sudo(["docker", "inspect", "-f", "{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}", cid])
+              ip = out.strip()
+              log(f"{name} ({cid[:8]}) current Docker IP: {ip}")
+              if ip:
+                  ips[name] = f"{ip}:{port}"
+
+          rc, vtoml, _ = run_sudo(["cat", f"{V_PROXY}/velocity.toml"])
+          for name, addr in ips.items():
+              vtoml = re.sub(rf'^(\s*{name}\s*=\s*)"[^"]*"', rf'\1"{addr}"', vtoml, flags=re.M)
+
+          p = subprocess.run(["sudo", "-n", "tee", f"{V_PROXY}/velocity.toml"], input=vtoml, text=True, capture_output=True, timeout=20)
+          log("Updated velocity.toml rc=", p.returncode)
+
+          rc, _, err = run_sudo(["docker", "restart", "f32ad6e8-551b-483d-bcca-fcc3fb593036"])
+          log(f"Restart Velocity: rc={rc} {err.strip()}")
+          time.sleep(8)
+
+          for name, addr in ips.items():
+              ip, port = addr.split(":")
+              rc, _, _ = run_sudo(["docker", "exec", "f32ad6e8-551b-483d-bcca-fcc3fb593036", "sh", "-c", f"timeout 2 bash -c '</dev/tcp/{ip}/{port}'"])
+              log(f"TCP Velocity -> {name} ({addr}): rc={rc}")
 
           payload = json.dumps({
-              "name": "spigot-bungee-fix",
+              "name": "velocity-ip-sync",
               "head_sha": os.environ["SHA"],
               "status": "completed",
               "conclusion": "success",
               "output": {
-                  "title": "spigot.yml bungeecord=false Fix",
+                  "title": "Velocity IP Sync & TCP Check",
                   "summary": "```text\n" + "\n".join(lines_out)[:60000] + "\n```"
               }
           }).encode("utf-8")
@@ -69,7 +83,7 @@ jobs:
                   "Authorization": f"Bearer {os.environ['GH_TOKEN']}",
                   "Accept": "application/vnd.github+json",
                   "Content-Type": "application/json",
-                  "User-Agent": "mcbot-spigot-fix"
+                  "User-Agent": "mcbot-ip-sync"
               },
               method="POST"
           )

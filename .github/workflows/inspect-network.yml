@@ -38,7 +38,7 @@ jobs:
 
           # Download NanoLimboPlugin from GitHub releases API
           rel = json.loads(urllib.request.urlopen("https://api.github.com/repos/bivashy/NanoLimboPlugin/releases/latest", timeout=15).read())
-          jar_url = next(a["browser_download_url"] for a in rel["assets"] if a["name"].endswith(".jar"))
+          jar_url = next(a["browser_download_url"] for a in rel["assets"] if "velocity" in a["name"].lower() and a["name"].endswith(".jar"))
           rc, _, err = run_sudo(["curl", "-fsSL", "-L", "-o", f"{V_PROXY}/plugins/NanoLimboPlugin.jar", jar_url])
           log(f"Downloaded NanoLimboPlugin.jar ({jar_url}): rc={rc} {err.strip()}")
           run_sudo(["chown", "-R", "pterodactyl:pterodactyl", f"{V_PROXY}/plugins"])

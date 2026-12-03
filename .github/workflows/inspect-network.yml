@@ -1,4 +1,4 @@
-name: Start Lobby & Velocity
+name: Restore Original Configs From Backup
 
 on:
   push:
@@ -11,36 +11,74 @@ permissions:
   contents: read
 
 jobs:
-  start_if_stopped:
+  restore_all:
     runs-on: self-hosted
     timeout-minutes: 5
     steps:
-      - name: Start Lobby and Velocity containers
+      - name: Restore original configs & Velocity plugins from backups
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPO: ${{ github.repository }}
           SHA: ${{ github.sha }}
         run: |
           python3 - <<'PY'
-          import os, subprocess, json, time, urllib.request
+          import os, subprocess, json, urllib.request
 
           lines_out = []
-          for name, cid in [("Lobby", "df7b528b-6e27-4f9a-86be-d9fc813b7a81"), ("Velocity", "f32ad6e8-551b-483d-bcca-fcc3fb593036")]:
-              r = subprocess.run(["sudo", "-n", "docker", "start", cid], capture_output=True, text=True, timeout=30)
-              lines_out.append(f"Start {name}: rc={r.returncode} {r.stderr.strip()}")
+          def log(*args):
+              s = " ".join(str(a) for a in args)
+              print(s)
+              lines_out.append(s)
 
-          time.sleep(5)
-          ps = subprocess.run(["sudo", "-n", "docker", "ps", "--format", "{{.Names}} | {{.Status}}"], capture_output=True, text=True)
-          lines_out.append("\n=== DOCKER PS ===")
-          lines_out.append(ps.stdout.strip())
+          def run_sudo(cmd):
+              r = subprocess.run(["sudo", "-n"] + cmd, capture_output=True, text=True, timeout=60)
+              return r.returncode, r.stdout, r.stderr
+
+          vol_base = "/var/lib/pterodactyl/volumes"
+          bkp1 = "/var/lib/pterodactyl/backups/mcbot-config-20261203-164922"
+          bkp2 = "/var/lib/pterodactyl/backups/velocity-reset-20261203-172259"
+
+          V_PROXY = f"{vol_base}/f32ad6e8-551b-483d-bcca-fcc3fb593036"
+          V_LOBBY = f"{vol_base}/df7b528b-6e27-4f9a-86be-d9fc813b7a81"
+          V_SURV  = f"{vol_base}/b0b4d978-4dbe-494d-be90-97913fcc3d78"
+          V_ONEB  = f"{vol_base}/12962e8c-2b72-4100-85a4-eea0b44d5b70"
+          V_BOX   = f"{vol_base}/5dd89bb1-9ce8-4be6-a3c4-30b4de7f23b3"
+
+          restores = [
+              (f"{bkp1}/0_velocity.toml", f"{V_PROXY}/velocity.toml"),
+              (f"{bkp1}/1_paper-global.yml", f"{V_LOBBY}/config/paper-global.yml"),
+              (f"{bkp1}/2_paper-global.yml", f"{V_SURV}/config/paper-global.yml"),
+              (f"{bkp1}/3_server.properties", f"{V_ONEB}/server.properties"),
+              (f"{bkp1}/4_paper-global.yml", f"{V_ONEB}/config/paper-global.yml"),
+              (f"{bkp1}/5_server.properties", f"{V_BOX}/server.properties"),
+          ]
+
+          for src, dst in restores:
+              rc, _, err = run_sudo(["cp", "-a", src, dst])
+              log(f"Restore {os.path.basename(dst)} -> {dst}: rc={rc} {err.strip()}")
+
+          # Restore Velocity plugins
+          run_sudo(["rm", "-rf", f"{V_PROXY}/plugins"])
+          rc, _, err = run_sudo(["cp", "-a", f"{bkp2}/plugins", f"{V_PROXY}/plugins"])
+          run_sudo(["chown", "-R", "pterodactyl:pterodactyl", f"{V_PROXY}/plugins", f"{V_PROXY}/velocity.toml"])
+          log(f"Restore Velocity plugins: rc={rc} {err.strip()}")
+
+          for name, cid in [
+              ("Lobby", "df7b528b-6e27-4f9a-86be-d9fc813b7a81"),
+              ("Survival", "b0b4d978-4dbe-494d-be90-97913fcc3d78"),
+              ("OneBlock", "12962e8c-2b72-4100-85a4-eea0b44d5b70"),
+              ("Velocity", "f32ad6e8-551b-483d-bcca-fcc3fb593036"),
+          ]:
+              rc, _, err = run_sudo(["docker", "restart", cid])
+              log(f"Restart {name}: rc={rc} {err.strip()}")
 
           payload = json.dumps({
-              "name": "start-lobby-velocity",
+              "name": "restore-original-configs",
               "head_sha": os.environ["SHA"],
               "status": "completed",
               "conclusion": "success",
               "output": {
-                  "title": "Start Lobby & Velocity",
+                  "title": "Restore Original Configs Report",
                   "summary": "```text\n" + "\n".join(lines_out)[:60000] + "\n```"
               }
           }).encode("utf-8")
@@ -52,7 +90,7 @@ jobs:
                   "Authorization": f"Bearer {os.environ['GH_TOKEN']}",
                   "Accept": "application/vnd.github+json",
                   "Content-Type": "application/json",
-                  "User-Agent": "mcbot-starter"
+                  "User-Agent": "mcbot-restore"
               },
               method="POST"
           )

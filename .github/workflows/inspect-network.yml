@@ -1,4 +1,4 @@
-name: Install Latest Official PaperMC Velocity
+name: Boot New Velocity, Save Default, Configure Servers
 
 on:
   push:
@@ -11,18 +11,18 @@ permissions:
   contents: read
 
 jobs:
-  update_velocity:
+  setup_new_velocity:
     runs-on: self-hosted
     timeout-minutes: 5
     steps:
-      - name: Backup old velocity.jar, download latest official PaperMC Velocity, restart
+      - name: Start Velocity, backup default config, configure servers & restart
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPO: ${{ github.repository }}
           SHA: ${{ github.sha }}
         run: |
           python3 - <<'PY'
-          import os, subprocess, json, time, urllib.request
+          import os, subprocess, json, re, time, urllib.request
 
           lines_out = []
           def log(*args):
@@ -30,37 +30,56 @@ jobs:
               print(s)
               lines_out.append(s)
 
+          def run_sudo(cmd):
+              r = subprocess.run(["sudo", "-n"] + cmd, capture_output=True, text=True, timeout=60)
+              return r.returncode, r.stdout, r.stderr
+
           V_PROXY = "/var/lib/pterodactyl/volumes/f32ad6e8-551b-483d-bcca-fcc3fb593036"
-          bkp = "/var/lib/pterodactyl/backups/velocity-4.3.1-jar"
-          subprocess.run(["sudo", "-n", "mkdir", "-p", bkp], check=True)
-          subprocess.run(["sudo", "-n", "cp", "-a", f"{V_PROXY}/velocity.jar", f"{bkp}/velocity.jar"], check=True)
-          log("Backed up old velocity.jar")
+          run_sudo(["docker", "restart", "f32ad6e8-551b-483d-bcca-fcc3fb593036"])
+          time.sleep(8)
 
-          # Query PaperMC API for latest Velocity version & build
-          proj = json.loads(urllib.request.urlopen("https://api.papermc.io/v2/projects/velocity", timeout=15).read())
-          ver = proj["versions"][-1]
-          builds = json.loads(urllib.request.urlopen(f"https://api.papermc.io/v2/projects/velocity/versions/{ver}", timeout=15).read())
-          build = builds["builds"][-1]
-          dl_url = f"https://api.papermc.io/v2/projects/velocity/versions/{ver}/builds/{build}/downloads/velocity-{ver}-{build}.jar"
-          log(f"Latest official Velocity: {ver} build {build}")
+          ts = time.strftime("%Y%m%d-%H%M%S")
+          bkp = f"/var/lib/pterodactyl/backups/velocity-default-{ts}"
+          run_sudo(["mkdir", "-p", bkp])
+          run_sudo(["cp", "-a", f"{V_PROXY}/velocity.toml", f"{bkp}/velocity.toml"])
+          log(f"Saved default velocity.toml to {bkp}")
 
-          r = subprocess.run(["sudo", "-n", "curl", "-fsSL", "-L", "-o", f"{V_PROXY}/velocity.jar", dl_url], capture_output=True, text=True)
-          log(f"Downloaded velocity.jar: rc={r.returncode} {r.stderr.strip()}")
-          subprocess.run(["sudo", "-n", "chown", "pterodactyl:pterodactyl", f"{V_PROXY}/velocity.jar"], check=True)
+          backends = [
+              ("lobby", "df7b528b-6e27-4f9a-86be-d9fc813b7a81", 25566),
+              ("survival", "b0b4d978-4dbe-494d-be90-97913fcc3d78", 25567),
+              ("oneblock", "12962e8c-2b72-4100-85a4-eea0b44d5b70", 25569),
+          ]
+          ips = {}
+          for name, cid, port in backends:
+              rc, out, _ = run_sudo(["docker", "inspect", "-f", "{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}", cid])
+              ips[name] = f"{out.strip()}:{port}"
+              log(f"{name}: {ips[name]}")
 
+          rc, vtoml, _ = run_sudo(["cat", f"{V_PROXY}/velocity.toml"])
+          vtoml = re.sub(r'^(\s*online-mode\s*=\s*).*$', r'\1false', vtoml, flags=re.M)
+          vtoml = re.sub(r'^(\s*player-info-forwarding-mode\s*=\s*)"[^"]*"', r'\1"modern"', vtoml, flags=re.M)
+          for name, addr in ips.items():
+              vtoml = re.sub(rf'^(\s*{name}\s*=\s*)"[^"]*"', rf'\1"{addr}"', vtoml, flags=re.M)
+          if not re.search(r'^\s*boxpvp\s*=', vtoml, re.M):
+              vtoml = re.sub(r'^(\s*oneblock\s*=\s*"[^"]+"\s*\n)', r'\1\tboxpvp = "169.58.65.236:25572"\n', vtoml, flags=re.M)
+          vtoml = re.sub(r'^(\s*try\s*=\s*)\[[^\]]*\]', r'\1["lobby"]', vtoml, flags=re.M)
+
+          subprocess.run(["sudo", "-n", "tee", f"{V_PROXY}/velocity.toml"], input=vtoml, text=True, capture_output=True, check=True)
+          subprocess.run(["sudo", "-n", "chown", "pterodactyl:pterodactyl", f"{V_PROXY}/velocity.toml"], check=True)
           subprocess.run(["sudo", "-n", "docker", "restart", "f32ad6e8-551b-483d-bcca-fcc3fb593036"], check=True)
           time.sleep(8)
-          log_r = subprocess.run(["sudo", "-n", "tail", "-n", "20", f"{V_PROXY}/logs/latest.log"], capture_output=True, text=True)
+
+          r_log = subprocess.run(["sudo", "-n", "tail", "-n", "20", f"{V_PROXY}/logs/latest.log"], capture_output=True, text=True)
           log("\n=== VELOCITY LOG ===")
-          log(log_r.stdout.strip())
+          log(r_log.stdout.strip())
 
           payload = json.dumps({
-              "name": "velocity-official-update",
+              "name": "velocity-new-setup",
               "head_sha": os.environ["SHA"],
               "status": "completed",
               "conclusion": "success",
               "output": {
-                  "title": "Official PaperMC Velocity Update",
+                  "title": "New Velocity Setup",
                   "summary": "```text\n" + "\n".join(lines_out)[:60000] + "\n```"
               }
           }).encode("utf-8")
@@ -72,7 +91,7 @@ jobs:
                   "Authorization": f"Bearer {os.environ['GH_TOKEN']}",
                   "Accept": "application/vnd.github+json",
                   "Content-Type": "application/json",
-                  "User-Agent": "mcbot-velocity-update"
+                  "User-Agent": "mcbot-new-velocity"
               },
               method="POST"
           )

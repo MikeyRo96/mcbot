@@ -15,14 +15,14 @@ jobs:
     runs-on: self-hosted
     timeout-minutes: 5
     steps:
-      - name: Read-only discovery of Pterodactyl volumes and Velocity/Backend configs
+      - name: Check mcrunner capabilities (read-only, no secrets)
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPO: ${{ github.repository }}
           SHA: ${{ github.sha }}
         run: |
           python3 - <<'PY'
-          import os, subprocess, json, re, urllib.request
+          import os, subprocess, json, urllib.request
 
           lines_out = []
           def log(*args):
@@ -32,225 +32,33 @@ jobs:
 
           def run_cmd(cmd):
               try:
-                  r = subprocess.run(cmd, capture_output=True, text=True, timeout=15)
+                  r = subprocess.run(cmd, capture_output=True, text=True, timeout=10)
                   return r.returncode, r.stdout.strip(), r.stderr.strip()
               except Exception as e:
                   return -1, "", str(e)
 
-          log("=== 1. RUNNER CONTEXT (READ-ONLY) ===")
-          rc, out, _ = run_cmd(["id"])
-          log("id:", out)
-
-          use_sudo = False
-          vol_base = "/var/lib/pterodactyl/volumes"
-          if not os.path.isdir(vol_base) or not os.access(vol_base, os.R_OK | os.X_OK):
-              rc, out, err = run_cmd(["sudo", "-n", "ls", "-1", vol_base])
-              if rc == 0:
-                  use_sudo = True
-                  log("Access via sudo -n: YES")
-              else:
-                  log("Direct/sudo access failed:", err)
-          else:
-              log("Direct access to /var/lib/pterodactyl/volumes: YES")
-
-          def pfx():
-              return ["sudo", "-n"] if use_sudo else []
-
-          log("\n=== 2. PTERODACTYL PANEL SERVERS & ALLOCATIONS (READ-ONLY DB QUERY) ===")
-          sql = (
-              "SELECT s.id, s.uuid, s.uuidShort, s.name, a.ip, a.ip_alias, a.port, s.status "
-              "FROM servers s LEFT JOIN allocations a ON s.allocation_id = a.id ORDER BY s.id;"
-          )
-          rc, out, err = run_cmd(pfx() + ["mysql", "-D", "panel", "-t", "-e", sql])
-          if rc == 0:
-              log(out)
-              sql_all_alloc = (
-                  "SELECT s.name, s.uuidShort, a.ip, a.port, (s.allocation_id = a.id) AS is_primary "
-                  "FROM allocations a JOIN servers s ON a.server_id = s.id ORDER BY s.id, is_primary DESC, a.port;"
-              )
-              rc2, out2, _ = run_cmd(pfx() + ["mysql", "-D", "panel", "-t", "-e", sql_all_alloc])
-              if rc2 == 0:
-                  log("\nAll server allocations:")
-                  log(out2)
-              sql_bkp = (
-                  "SELECT b.server_id, s.name, b.uuid, b.name AS bkp_name, b.is_successful, b.bytes, b.created_at "
-                  "FROM backups b JOIN servers s ON b.server_id = s.id ORDER BY b.id DESC LIMIT 20;"
-              )
-              rc3, out3, _ = run_cmd(pfx() + ["mysql", "-D", "panel", "-t", "-e", sql_bkp])
-              if rc3 == 0:
-                  log("\nExisting Pterodactyl backups (latest 20):")
-                  log(out3)
-          else:
-              log("Panel DB query unavailable:", err)
-
-          log("\n=== 3. DOCKER CONTAINERS & NETWORKING (READ-ONLY) ===")
-          rc, ids_out, err = run_cmd(pfx() + ["docker", "ps", "-aq"])
-          if rc == 0 and ids_out:
-              for cid in ids_out.splitlines():
-                  rc2, out2, _ = run_cmd(pfx() + [
-                      "docker", "inspect", "--format",
-                      "{{.Name}} | State={{.State.Status}} | NetMode={{.HostConfig.NetworkMode}} | Ports={{json .HostConfig.PortBindings}} | Nets={{range $k,$v := .NetworkSettings.Networks}}{{$k}}:{{$v.IPAddress}} {{end}}",
-                      cid
-                  ])
-                  if rc2 == 0:
-                      log(" ", out2)
-          else:
-              log("docker inspect unavailable:", err)
-
-          rc, net_out, _ = run_cmd(pfx() + ["ip", "-4", "-br", "addr"])
-          if rc == 0:
-              log("\nHost IPv4 interfaces:")
-              log(net_out)
-
-          def list_dir(path):
-              rc, out, _ = run_cmd(pfx() + ["ls", "-1a", path])
-              if rc != 0:
-                  return []
-              return [x for x in out.splitlines() if x not in (".", "..")]
-
-          def read_text(path):
-              rc, _, _ = run_cmd(pfx() + ["test", "-f", path])
-              if rc != 0:
-                  return None
-              rc, out, _ = run_cmd(pfx() + ["cat", path])
-              return out if rc == 0 else None
-
-          volumes = list_dir(vol_base)
-          log(f"\n=== 4. FOUND {len(volumes)} PTERODACTYL VOLUMES ===")
-
-          velocity_secret = None
-          for v in volumes:
-              vpath = os.path.join(vol_base, v)
-              vtoml = read_text(os.path.join(vpath, "velocity.toml"))
-              if vtoml is not None:
-                  m = re.search(r'^\s*forwarding-secret-file\s*=\s*"([^"]+)"', vtoml, re.M)
-                  sec_file = m.group(1) if m else "forwarding.secret"
-                  raw_sec = read_text(os.path.join(vpath, sec_file))
-                  if raw_sec is not None:
-                      velocity_secret = raw_sec.strip()
-
-          def redact_lines(text):
-              out_lines = []
-              for line in text.splitlines():
-                  if re.search(r'(?i)(password|secret|token|apikey|api-key|rcon\.password|sha1)', line) and 'forwarding-secret-file' not in line:
-                      if ':' in line:
-                          k, val = line.split(':', 1)
-                          val_s = val.strip().strip("'\"")
-                          out_lines.append(f"{k}: <REDACTED len={len(val_s)}>")
-                      elif '=' in line:
-                          k, val = line.split('=', 1)
-                          val_s = val.strip().strip("'\"")
-                          out_lines.append(f"{k}=<REDACTED len={len(val_s)}>")
-                      else:
-                          out_lines.append("<REDACTED LINE>")
-                  else:
-                      out_lines.append(line)
-              return "\n".join(out_lines)
-
-          for v in volumes:
-              vpath = os.path.join(vol_base, v)
-              entries = list_dir(vpath)
-              log(f"\n==========================================")
-              log(f"VOLUME: {v}")
-              log(f"TOP-LEVEL ENTRIES: {entries}")
-
-              vh = read_text(os.path.join(vpath, "version_history.json"))
-              if vh:
-                  log("version_history.json:", vh.strip())
-
-              if "plugins" in entries:
-                  p_entries = list_dir(os.path.join(vpath, "plugins"))
-                  jars = [x for x in p_entries if x.endswith(".jar")]
-                  log(f"PLUGINS ({len(jars)} jars):", jars)
-
-              vtoml = read_text(os.path.join(vpath, "velocity.toml"))
-              if vtoml is not None:
-                  log("--- TYPE: VELOCITY PROXY ---")
-                  log("--- velocity.toml (redacted) ---")
-                  log(redact_lines(vtoml))
-                  m = re.search(r'^\s*forwarding-secret-file\s*=\s*"([^"]+)"', vtoml, re.M)
-                  sec_file = m.group(1) if m else "forwarding.secret"
-                  raw_sec = read_text(os.path.join(vpath, sec_file))
-                  if raw_sec is None:
-                      log(f"forwarding_secret_file ({sec_file}): MISSING")
-                  else:
-                      s = raw_sec.strip()
-                      log(f"forwarding_secret_file ({sec_file}): EXISTS, trimmed_len={len(s)}")
-
-              sprop = read_text(os.path.join(vpath, "server.properties"))
-              if sprop is not None:
-                  log("--- TYPE: MINECRAFT BACKEND ---")
-                  log("--- Key server.properties ---")
-                  for line in sprop.splitlines():
-                      if any(line.startswith(k + "=") for k in [
-                          "server-port", "server-ip", "online-mode", "motd", "level-name",
-                          "gamemode", "max-players", "enforce-secure-profile", "enable-query",
-                          "query.port", "enable-rcon", "rcon.port", "network-compression-threshold",
-                          "prevent-proxy-connections"
-                      ]):
-                          log(" ", line)
-
-                  spigot = read_text(os.path.join(vpath, "spigot.yml"))
-                  if spigot is not None:
-                      m_b = re.search(r'^\s*bungeecord:\s*(.+)$', spigot, re.M)
-                      log("spigot.yml -> bungeecord:", m_b.group(1).strip() if m_b else "NOT FOUND")
-
-                  pg = read_text(os.path.join(vpath, "config", "paper-global.yml"))
-                  if pg is not None:
-                      log("--- config/paper-global.yml (proxies section, redacted) ---")
-                      in_proxies = False
-                      for line in pg.splitlines():
-                          if re.match(r'^proxies:\s*$', line):
-                              in_proxies = True
-                          elif in_proxies and re.match(r'^\S', line):
-                              in_proxies = False
-                          if in_proxies:
-                              if re.match(r'^\s*secret:\s*', line):
-                                  raw_val = line.split(':', 1)[1].strip().strip("'\"")
-                                  status = "EMPTY" if len(raw_val) == 0 else (
-                                      "MATCHES_VELOCITY" if (velocity_secret is not None and raw_val == velocity_secret) else "DIFFERS_FROM_VELOCITY"
-                                  )
-                                  log(f"    secret: <REDACTED len={len(raw_val)} status={status}>")
-                              else:
-                                  log(line)
-                  else:
-                      log("config/paper-global.yml: NOT PRESENT")
-
-                  pyml = read_text(os.path.join(vpath, "paper.yml"))
-                  if pyml is not None:
-                      log("--- paper.yml (velocity-support, redacted) ---")
-                      in_vs = False
-                      for line in pyml.splitlines():
-                          if re.match(r'^\s*velocity-support:\s*$', line):
-                              in_vs = True
-                          elif in_vs and re.match(r'^\s{0,2}\S', line):
-                              in_vs = False
-                          if in_vs:
-                              if re.match(r'^\s*secret:\s*', line):
-                                  raw_val = line.split(':', 1)[1].strip().strip("'\"")
-                                  status = "EMPTY" if len(raw_val) == 0 else (
-                                      "MATCHES_VELOCITY" if (velocity_secret is not None and raw_val == velocity_secret) else "DIFFERS_FROM_VELOCITY"
-                                  )
-                                  log(f"      secret: <REDACTED len={len(raw_val)} status={status}>")
-                              else:
-                                  log(line)
-
-                  if "purpur.yml" in entries:
-                      log("purpur.yml: PRESENT")
-
-          full_report = "```text\n" + "\n".join(lines_out) + "\n```"
-          summary_part = full_report[:60000]
-          text_part = full_report[60000:120000] if len(full_report) > 60000 else ""
+          for label, cmd in [
+              ("sudo -n -l", ["sudo", "-n", "-l"]),
+              ("ls -ld /var/lib/pterodactyl*", ["sh", "-c", "ls -ld /var/lib/pterodactyl /var/lib/pterodactyl/volumes /var/lib/pterodactyl/backups 2>&1"]),
+              ("ls -la /home/mcrunner", ["ls", "-la", "/home/mcrunner"]),
+              ("ls -la /srv /opt /home", ["sh", "-c", "ls -la /srv /opt /home 2>&1"]),
+              ("ss -tln", ["ss", "-tln"]),
+          ]:
+              rc, out, err = run_cmd(cmd)
+              log(f"=== {label} (rc={rc}) ===")
+              if out:
+                  log(out)
+              if err:
+                  log(err)
 
           payload = json.dumps({
-              "name": "network-inspection-data",
+              "name": "mcrunner-check",
               "head_sha": os.environ["SHA"],
               "status": "completed",
               "conclusion": "success",
               "output": {
-                  "title": "Read-Only Velocity & Backend Inspection",
-                  "summary": summary_part,
-                  "text": text_part
+                  "title": "mcrunner Read-Only Capability Check",
+                  "summary": "```text\n" + "\n".join(lines_out)[:60000] + "\n```"
               }
           }).encode("utf-8")
 
@@ -265,6 +73,5 @@ jobs:
               },
               method="POST"
           )
-          with urllib.request.urlopen(req, timeout=20) as resp:
-              print("Posted check-run HTTP", resp.status)
+          urllib.request.urlopen(req, timeout=20).read()
           PY

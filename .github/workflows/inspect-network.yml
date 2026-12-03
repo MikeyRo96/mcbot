@@ -1,0 +1,226 @@
+name: Inspect Velocity Network (Read-Only)
+
+on:
+  push:
+    branches:
+      - arena/ada7519d-mcbot
+  workflow_dispatch:
+
+jobs:
+  inspect:
+    runs-on: self-hosted
+    timeout-minutes: 5
+    steps:
+      - name: Read-only discovery of Pterodactyl volumes and Velocity/Backend configs
+        run: |
+          python3 - <<'PY'
+          import os, glob, subprocess, json, re
+
+          def run_cmd(cmd):
+              try:
+                  r = subprocess.run(cmd, capture_output=True, text=True, timeout=15)
+                  return r.returncode, r.stdout.strip(), r.stderr.strip()
+              except Exception as e:
+                  return -1, "", str(e)
+
+          print("=== RUNNER CONTEXT (READ-ONLY) ===")
+          print("uid/gid:", os.getuid(), os.getgid())
+          rc, out, _ = run_cmd(["id"])
+          print("id:", out)
+
+          use_sudo = False
+          vol_base = "/var/lib/pterodactyl/volumes"
+          if not os.path.isdir(vol_base) or not os.access(vol_base, os.R_OK | os.X_OK):
+              rc, out, err = run_cmd(["sudo", "-n", "ls", "-1", vol_base])
+              if rc == 0:
+                  use_sudo = True
+                  print("Access via sudo -n: YES")
+              else:
+                  print("Direct/sudo access to /var/lib/pterodactyl/volumes failed:", err)
+          else:
+              print("Direct access to /var/lib/pterodactyl/volumes: YES")
+
+          def list_dir(path):
+              if not use_sudo:
+                  try:
+                      return sorted(os.listdir(path))
+                  except Exception:
+                      return []
+              rc, out, _ = run_cmd(["sudo", "-n", "ls", "-1a", path])
+              if rc != 0:
+                  return []
+              return [x for x in out.splitlines() if x not in (".", "..")]
+
+          def read_text(path):
+              if not use_sudo:
+                  try:
+                      if not os.path.isfile(path):
+                          return None
+                      with open(path, "r", encoding="utf-8", errors="replace") as f:
+                          return f.read()
+                  except Exception:
+                      return None
+              rc, out, _ = run_cmd(["sudo", "-n", "test", "-f", path])
+              if rc != 0:
+                  return None
+              rc, out, _ = run_cmd(["sudo", "-n", "cat", path])
+              return out if rc == 0 else None
+
+          print("\n=== DOCKER CONTAINERS (PORTS & UUIDS, READ-ONLY) ===")
+          cmd = (["sudo", "-n"] if use_sudo else []) + [
+              "docker", "ps", "-a", "--format", "{{.Names}} | {{.Status}} | {{.Ports}}"
+          ]
+          rc, out, err = run_cmd(cmd)
+          if rc == 0:
+              print(out)
+          else:
+              print("docker ps unavailable:", err)
+
+          # Also inspect docker network settings for pterodactyl containers (IP + bindings, no env/secrets!)
+          cmd_ids = (["sudo", "-n"] if use_sudo else []) + ["docker", "ps", "-aq"]
+          rc, ids_out, _ = run_cmd(cmd_ids)
+          if rc == 0 and ids_out:
+              for cid in ids_out.splitlines():
+                  cmd_insp = (["sudo", "-n"] if use_sudo else []) + [
+                      "docker", "inspect", "--format",
+                      "{{.Name}} | State={{.State.Status}} | NetworkMode={{.HostConfig.NetworkMode}} | Ports={{json .HostConfig.PortBindings}} | Networks={{range $k,$v := .NetworkSettings.Networks}}{{$k}}:{{$v.IPAddress}} {{end}}",
+                      cid
+                  ]
+                  rc2, out2, _ = run_cmd(cmd_insp)
+                  if rc2 == 0:
+                      print("CONTAINER:", out2)
+
+          volumes = list_dir(vol_base)
+          print(f"\n=== FOUND {len(volumes)} PTERODACTYL VOLUMES ===")
+
+          # First locate Velocity forwarding.secret (never print it!)
+          velocity_secret = None
+          velocity_vol = None
+          for v in volumes:
+              vpath = os.path.join(vol_base, v)
+              vtoml = read_text(os.path.join(vpath, "velocity.toml"))
+              if vtoml is not None:
+                  velocity_vol = v
+                  m = re.search(r'^\s*forwarding-secret-file\s*=\s*"([^"]+)"', vtoml, re.M)
+                  sec_file = m.group(1) if m else "forwarding.secret"
+                  raw_sec = read_text(os.path.join(vpath, sec_file))
+                  if raw_sec is not None:
+                      velocity_secret = raw_sec.strip()
+
+          def redact_lines(text):
+              out_lines = []
+              for line in text.splitlines():
+                  # Redact any password, token, secret (except forwarding-secret-file)
+                  if re.search(r'(?i)(password|secret|token|apikey|api-key|rcon\.password|sha1)', line) and 'forwarding-secret-file' not in line:
+                      # preserve key name, redact value
+                      if ':' in line:
+                          k, val = line.split(':', 1)
+                          val_s = val.strip().strip("'\"")
+                          out_lines.append(f"{k}: <REDACTED len={len(val_s)}>")
+                      elif '=' in line:
+                          k, val = line.split('=', 1)
+                          val_s = val.strip().strip("'\"")
+                          out_lines.append(f"{k}=<REDACTED len={len(val_s)}>")
+                      else:
+                          out_lines.append("<REDACTED LINE>")
+                  else:
+                      out_lines.append(line)
+              return "\n".join(out_lines)
+
+          for v in volumes:
+              vpath = os.path.join(vol_base, v)
+              entries = list_dir(vpath)
+              print(f"\n==========================================")
+              print(f"VOLUME: {v}")
+              print(f"TOP-LEVEL ENTRIES: {entries}")
+
+              vh = read_text(os.path.join(vpath, "version_history.json"))
+              if vh:
+                  print("version_history.json:", vh.strip())
+
+              # Check plugins list (names only, to identify server role!)
+              if "plugins" in entries:
+                  p_entries = list_dir(os.path.join(vpath, "plugins"))
+                  jars = [x for x in p_entries if x.endswith(".jar")]
+                  print(f"PLUGINS ({len(jars)} jars):", jars)
+
+              # If Velocity
+              vtoml = read_text(os.path.join(vpath, "velocity.toml"))
+              if vtoml is not None:
+                  print("--- TYPE: VELOCITY PROXY ---")
+                  print("--- velocity.toml (redacted) ---")
+                  print(redact_lines(vtoml))
+                  m = re.search(r'^\s*forwarding-secret-file\s*=\s*"([^"]+)"', vtoml, re.M)
+                  sec_file = m.group(1) if m else "forwarding.secret"
+                  raw_sec = read_text(os.path.join(vpath, sec_file))
+                  if raw_sec is None:
+                      print(f"forwarding_secret_file ({sec_file}): MISSING")
+                  else:
+                      s = raw_sec.strip()
+                      print(f"forwarding_secret_file ({sec_file}): EXISTS, trimmed_len={len(s)}")
+
+              # If Backend Minecraft server
+              sprop = read_text(os.path.join(vpath, "server.properties"))
+              if sprop is not None:
+                  print("--- TYPE: MINECRAFT BACKEND ---")
+                  print("--- Key server.properties ---")
+                  for line in sprop.splitlines():
+                      if any(line.startswith(k + "=") for k in [
+                          "server-port", "server-ip", "online-mode", "motd", "level-name",
+                          "gamemode", "max-players", "enforce-secure-profile", "enable-query",
+                          "query.port", "enable-rcon", "rcon.port", "network-compression-threshold"
+                      ]):
+                          print(" ", line)
+
+                  # Check spigot.yml bungeecord setting
+                  spigot = read_text(os.path.join(vpath, "spigot.yml"))
+                  if spigot is not None:
+                      m_b = re.search(r'^\s*bungeecord:\s*(.+)$', spigot, re.M)
+                      print("spigot.yml -> bungeecord:", m_b.group(1).strip() if m_b else "NOT FOUND")
+
+                  # Check Paper 1.19+ config/paper-global.yml
+                  pg = read_text(os.path.join(vpath, "config", "paper-global.yml"))
+                  if pg is not None:
+                      print("--- config/paper-global.yml (proxies section, redacted) ---")
+                      in_proxies = False
+                      pg_secret = None
+                      for line in pg.splitlines():
+                          if re.match(r'^proxies:\s*$', line):
+                              in_proxies = True
+                          elif in_proxies and re.match(r'^\S', line):
+                              in_proxies = False
+                          if in_proxies:
+                              if re.match(r'^\s*secret:\s*', line):
+                                  raw_val = line.split(':', 1)[1].strip().strip("'\"")
+                                  pg_secret = raw_val
+                                  status = "EMPTY" if len(raw_val) == 0 else (
+                                      "MATCHES_VELOCITY" if (velocity_secret is not None and raw_val == velocity_secret) else "DIFFERS_FROM_VELOCITY"
+                                  )
+                                  print(f"    secret: <REDACTED len={len(raw_val)} status={status}>")
+                              else:
+                                  print(line)
+
+                  # Check legacy paper.yml (< 1.19)
+                  pyml = read_text(os.path.join(vpath, "paper.yml"))
+                  if pyml is not None:
+                      print("--- paper.yml (velocity-support, redacted) ---")
+                      in_vs = False
+                      for line in pyml.splitlines():
+                          if re.match(r'^\s*velocity-support:\s*$', line):
+                              in_vs = True
+                          elif in_vs and re.match(r'^\s{0,2}\S', line):
+                              in_vs = False
+                          if in_vs:
+                              if re.match(r'^\s*secret:\s*', line):
+                                  raw_val = line.split(':', 1)[1].strip().strip("'\"")
+                                  status = "EMPTY" if len(raw_val) == 0 else (
+                                      "MATCHES_VELOCITY" if (velocity_secret is not None and raw_val == velocity_secret) else "DIFFERS_FROM_VELOCITY"
+                                  )
+                                  print(f"      secret: <REDACTED len={len(raw_val)} status={status}>")
+                              else:
+                                  print(line)
+
+                  # Check purpur.yml existence
+                  if "purpur.yml" in entries:
+                      print("purpur.yml: PRESENT")
+          PY

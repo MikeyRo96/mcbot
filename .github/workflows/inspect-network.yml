@@ -1,4 +1,4 @@
-name: Configure LibreLogin limbo & lobby to use lobby
+name: Configure LibreLogin limbo & lobby
 
 on:
   push:
@@ -15,7 +15,7 @@ jobs:
     runs-on: self-hosted
     timeout-minutes: 5
     steps:
-      - name: Set limbo=[lobby] and lobby=[lobby] in LibreLogin config.yml and restart Velocity
+      - name: Set limbo=[lobby] and lobby=[lobby] in LibreLogin config and restart Velocity
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPO: ${{ github.repository }}
@@ -25,11 +25,17 @@ jobs:
           import os, subprocess, json, re, time, urllib.request
 
           V_PROXY = "/var/lib/pterodactyl/volumes/f32ad6e8-551b-483d-bcca-fcc3fb593036"
-          cfg_path = f"{V_PROXY}/plugins/librelogin/config.yml"
+          r_ls = subprocess.run(["sudo", "-n", "ls", "-1", f"{V_PROXY}/plugins/librelogin"], capture_output=True, text=True)
+          files = r_ls.stdout.strip().splitlines()
+
+          cfg_path = f"{V_PROXY}/plugins/librelogin/config.conf"
+          if "config.conf" not in files and "config.yml" in files:
+              cfg_path = f"{V_PROXY}/plugins/librelogin/config.yml"
+
           r = subprocess.run(["sudo", "-n", "cat", cfg_path], capture_output=True, text=True, check=True)
           cfg = r.stdout
-
-          # Replace limbo and lobby lists
+          cfg = re.sub(r'limbo\s*=\s*\[[^\]]*\]', 'limbo = ["lobby"]', cfg)
+          cfg = re.sub(r'lobby\s*=\s*\[[^\]]*\]', 'lobby = ["lobby"]', cfg)
           cfg = re.sub(r'limbo:\s*\n(?:\s*-\s*[^\n]+\n)+', 'limbo:\n  - lobby\n', cfg)
           cfg = re.sub(r'lobby:\s*\n(?:\s*-\s*[^\n]+\n)+', 'lobby:\n  - lobby\n', cfg)
 
@@ -45,7 +51,7 @@ jobs:
               "conclusion": "success",
               "output": {
                   "title": "LibreLogin Config Fix",
-                  "summary": "```text\n" + log_r.stdout.strip()[:60000] + "\n```"
+                  "summary": "```text\nConfig: " + cfg_path + "\n" + log_r.stdout.strip()[:60000] + "\n```"
               }
           }).encode("utf-8")
 

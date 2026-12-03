@@ -1,4 +1,4 @@
-name: Diagnose OneBlock Connection
+name: Fix OneBlock spigot.yml bungeecord=false
 
 on:
   push:
@@ -11,11 +11,11 @@ permissions:
   contents: read
 
 jobs:
-  diag_ob:
+  fix_ob_spigot:
     runs-on: self-hosted
     timeout-minutes: 5
     steps:
-      - name: Check OneBlock paper-global.yml (redacted), server.properties, and Velocity/OneBlock logs
+      - name: Set bungeecord=false in OneBlock spigot.yml and restart OneBlock
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPO: ${{ github.repository }}
@@ -24,37 +24,22 @@ jobs:
           python3 - <<'PY'
           import os, subprocess, json, re, urllib.request
 
-          vol_base = "/var/lib/pterodactyl/volumes"
-          V_PROXY = f"{vol_base}/f32ad6e8-551b-483d-bcca-fcc3fb593036"
-          V_ONEB  = f"{vol_base}/12962e8c-2b72-4100-85a4-eea0b44d5b70"
-
-          vel_sec = subprocess.run(["sudo", "-n", "cat", f"{V_PROXY}/forwarding.secret"], capture_output=True, text=True).stdout.strip()
-          pg = subprocess.run(["sudo", "-n", "cat", f"{V_ONEB}/config/paper-global.yml"], capture_output=True, text=True).stdout
-          pg_lines = []
-          in_p = False
-          for l in pg.splitlines():
-              if re.match(r'^proxies:', l): in_p = True
-              elif in_p and re.match(r'^\S', l): in_p = False
-              if in_p:
-                  if re.match(r'^\s*secret:', l):
-                      val = l.split(':', 1)[1].strip().strip("'\"")
-                      pg_lines.append(f"    secret: <MATCH={val == vel_sec} len={len(val)}>")
-                  else:
-                      pg_lines.append(l)
-
-          vel_log = subprocess.run(["sudo", "-n", "tail", "-n", "15", f"{V_PROXY}/logs/latest.log"], capture_output=True, text=True).stdout.strip()
-          ob_log = subprocess.run(["sudo", "-n", "tail", "-n", "15", f"{V_ONEB}/logs/latest.log"], capture_output=True, text=True).stdout.strip()
-
-          out = "=== ONEBLOCK paper-global.yml ===\n" + "\n".join(pg_lines) + "\n\n=== VELOCITY LOG ===\n" + vel_log + "\n\n=== ONEBLOCK LOG ===\n" + ob_log
+          V_ONEB = "/var/lib/pterodactyl/volumes/12962e8c-2b72-4100-85a4-eea0b44d5b70"
+          sp_path = f"{V_ONEB}/spigot.yml"
+          sp = subprocess.run(["sudo", "-n", "cat", sp_path], capture_output=True, text=True, check=True).stdout
+          sp = re.sub(r'^(\s*bungeecord:\s*)true\s*$', r'\1false', sp, flags=re.M)
+          subprocess.run(["sudo", "-n", "tee", sp_path], input=sp, text=True, capture_output=True, check=True)
+          subprocess.run(["sudo", "-n", "chown", "pterodactyl:pterodactyl", sp_path], check=True)
+          subprocess.run(["sudo", "-n", "docker", "restart", "12962e8c-2b72-4100-85a4-eea0b44d5b70"], check=True)
 
           payload = json.dumps({
-              "name": "ob-full-diag",
+              "name": "ob-spigot-fix",
               "head_sha": os.environ["SHA"],
               "status": "completed",
               "conclusion": "success",
               "output": {
-                  "title": "OneBlock Full Diagnostics",
-                  "summary": "```text\n" + out[:60000] + "\n```"
+                  "title": "OneBlock spigot.yml Fixed",
+                  "summary": "```text\nSet bungeecord: false in OneBlock spigot.yml and restarted OneBlock.\n```"
               }
           }).encode("utf-8")
 
@@ -65,7 +50,7 @@ jobs:
                   "Authorization": f"Bearer {os.environ['GH_TOKEN']}",
                   "Accept": "application/vnd.github+json",
                   "Content-Type": "application/json",
-                  "User-Agent": "mcbot-ob-diag"
+                  "User-Agent": "mcbot-ob-spigot"
               },
               method="POST"
           )

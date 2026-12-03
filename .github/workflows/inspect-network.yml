@@ -1,4 +1,4 @@
-name: Clean Velocity Plugins (Remove Incompatible NanoLimbo/LibreLogin)
+name: Install Latest Official PaperMC Velocity
 
 on:
   push:
@@ -11,11 +11,11 @@ permissions:
   contents: read
 
 jobs:
-  clean_plugins:
+  update_velocity:
     runs-on: self-hosted
     timeout-minutes: 5
     steps:
-      - name: Move NanoLimboPlugin & LibreLogin to backup and restart Velocity
+      - name: Backup old velocity.jar, download latest official PaperMC Velocity, restart
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPO: ${{ github.repository }}
@@ -24,24 +24,44 @@ jobs:
           python3 - <<'PY'
           import os, subprocess, json, time, urllib.request
 
+          lines_out = []
+          def log(*args):
+              s = " ".join(str(a) for a in args)
+              print(s)
+              lines_out.append(s)
+
           V_PROXY = "/var/lib/pterodactyl/volumes/f32ad6e8-551b-483d-bcca-fcc3fb593036"
-          bkp = "/var/lib/pterodactyl/backups/velocity-incompatible-auth"
+          bkp = "/var/lib/pterodactyl/backups/velocity-4.3.1-jar"
           subprocess.run(["sudo", "-n", "mkdir", "-p", bkp], check=True)
-          for f in ["NanoLimboPlugin.jar", "LibreLogin.jar"]:
-              subprocess.run(["sudo", "-n", "mv", f"{V_PROXY}/plugins/{f}", f"{bkp}/{f}"], capture_output=True)
+          subprocess.run(["sudo", "-n", "cp", "-a", f"{V_PROXY}/velocity.jar", f"{bkp}/velocity.jar"], check=True)
+          log("Backed up old velocity.jar")
+
+          # Query PaperMC API for latest Velocity version & build
+          proj = json.loads(urllib.request.urlopen("https://api.papermc.io/v2/projects/velocity", timeout=15).read())
+          ver = proj["versions"][-1]
+          builds = json.loads(urllib.request.urlopen(f"https://api.papermc.io/v2/projects/velocity/versions/{ver}", timeout=15).read())
+          build = builds["builds"][-1]
+          dl_url = f"https://api.papermc.io/v2/projects/velocity/versions/{ver}/builds/{build}/downloads/velocity-{ver}-{build}.jar"
+          log(f"Latest official Velocity: {ver} build {build}")
+
+          r = subprocess.run(["sudo", "-n", "curl", "-fsSL", "-L", "-o", f"{V_PROXY}/velocity.jar", dl_url], capture_output=True, text=True)
+          log(f"Downloaded velocity.jar: rc={r.returncode} {r.stderr.strip()}")
+          subprocess.run(["sudo", "-n", "chown", "pterodactyl:pterodactyl", f"{V_PROXY}/velocity.jar"], check=True)
 
           subprocess.run(["sudo", "-n", "docker", "restart", "f32ad6e8-551b-483d-bcca-fcc3fb593036"], check=True)
           time.sleep(8)
-          r = subprocess.run(["sudo", "-n", "tail", "-n", "20", f"{V_PROXY}/logs/latest.log"], capture_output=True, text=True)
+          log_r = subprocess.run(["sudo", "-n", "tail", "-n", "20", f"{V_PROXY}/logs/latest.log"], capture_output=True, text=True)
+          log("\n=== VELOCITY LOG ===")
+          log(log_r.stdout.strip())
 
           payload = json.dumps({
-              "name": "velocity-clean-boot",
+              "name": "velocity-official-update",
               "head_sha": os.environ["SHA"],
               "status": "completed",
               "conclusion": "success",
               "output": {
-                  "title": "Velocity Clean Boot Log",
-                  "summary": "```text\n" + r.stdout.strip()[:60000] + "\n```"
+                  "title": "Official PaperMC Velocity Update",
+                  "summary": "```text\n" + "\n".join(lines_out)[:60000] + "\n```"
               }
           }).encode("utf-8")
 
@@ -52,7 +72,7 @@ jobs:
                   "Authorization": f"Bearer {os.environ['GH_TOKEN']}",
                   "Accept": "application/vnd.github+json",
                   "Content-Type": "application/json",
-                  "User-Agent": "mcbot-clean"
+                  "User-Agent": "mcbot-velocity-update"
               },
               method="POST"
           )

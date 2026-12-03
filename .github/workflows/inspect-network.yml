@@ -1,4 +1,4 @@
-name: Add iZentric to Whitelist on All Backends
+name: Check Velocity & Lobby Join Status
 
 on:
   push:
@@ -11,11 +11,11 @@ permissions:
   contents: read
 
 jobs:
-  whitelist_add:
+  check_join:
     runs-on: self-hosted
     timeout-minutes: 5
     steps:
-      - name: Add iZentric to whitelist.json on Lobby, Survival, OneBlock
+      - name: Tail Velocity and Lobby logs
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPO: ${{ github.repository }}
@@ -24,47 +24,19 @@ jobs:
           python3 - <<'PY'
           import os, subprocess, json, urllib.request
 
-          lines_out = []
           vol_base = "/var/lib/pterodactyl/volumes"
-          servers = [
-              ("Lobby", "df7b528b-6e27-4f9a-86be-d9fc813b7a81"),
-              ("Survival", "b0b4d978-4dbe-494d-be90-97913fcc3d78"),
-              ("OneBlock", "12962e8c-2b72-4100-85a4-eea0b44d5b70"),
-          ]
-
-          entries_to_add = [
-              {"uuid": "605bfa4e-a86b-45f2-93fb-6a6c50171ad5", "name": "iZentric"},
-              {"uuid": "0e2f8d53-21b4-32a4-a498-0967ed108270", "name": "iZentric"},
-          ]
-
-          for name, cid in servers:
-              wl_path = f"{vol_base}/{cid}/whitelist.json"
-              r = subprocess.run(["sudo", "-n", "cat", wl_path], capture_output=True, text=True)
-              try:
-                  data = json.loads(r.stdout) if r.returncode == 0 and r.stdout.strip() else []
-              except Exception:
-                  data = []
-
-              existing_uuids = {e.get("uuid") for e in data}
-              added = 0
-              for entry in entries_to_add:
-                  if entry["uuid"] not in existing_uuids:
-                      data.append(entry)
-                      added += 1
-
-              subprocess.run(["sudo", "-n", "tee", wl_path], input=json.dumps(data, indent=2), text=True, capture_output=True, check=True)
-              subprocess.run(["sudo", "-n", "chown", "pterodactyl:pterodactyl", wl_path], check=True)
-              subprocess.run(["sudo", "-n", "docker", "restart", cid], check=True)
-              lines_out.append(f"{name}: added {added} entries for iZentric & restarted")
+          r1 = subprocess.run(["sudo", "-n", "tail", "-n", "15", f"{vol_base}/f32ad6e8-551b-483d-bcca-fcc3fb593036/logs/latest.log"], capture_output=True, text=True)
+          r2 = subprocess.run(["sudo", "-n", "tail", "-n", "15", f"{vol_base}/df7b528b-6e27-4f9a-86be-d9fc813b7a81/logs/latest.log"], capture_output=True, text=True)
+          out = "=== VELOCITY ===\n" + r1.stdout.strip() + "\n\n=== LOBBY ===\n" + r2.stdout.strip()
 
           payload = json.dumps({
-              "name": "whitelist-izentric",
+              "name": "join-status-now",
               "head_sha": os.environ["SHA"],
               "status": "completed",
               "conclusion": "success",
               "output": {
-                  "title": "Whitelist iZentric",
-                  "summary": "```text\n" + "\n".join(lines_out) + "\n```"
+                  "title": "Velocity & Lobby Join Status",
+                  "summary": "```text\n" + out + "\n```"
               }
           }).encode("utf-8")
 
@@ -75,7 +47,7 @@ jobs:
                   "Authorization": f"Bearer {os.environ['GH_TOKEN']}",
                   "Accept": "application/vnd.github+json",
                   "Content-Type": "application/json",
-                  "User-Agent": "mcbot-whitelist"
+                  "User-Agent": "mcbot-join-now"
               },
               method="POST"
           )

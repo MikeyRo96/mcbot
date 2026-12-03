@@ -1,4 +1,4 @@
-name: Fix OneBlock TAB Scoreboard & Reload TAB Plugin Only
+name: Reload DeluxeMenus, FancyHolograms & TAB on OneBlock
 
 on:
   push:
@@ -11,11 +11,11 @@ permissions:
   contents: read
 
 jobs:
-  fix_tab_only:
+  reload_ui_plugins:
     runs-on: self-hosted
     timeout-minutes: 5
     steps:
-      - name: Restore AtomatrixCore placeholders in TAB/config.yml and reload TAB
+      - name: Reload DeluxeMenus, FancyHolograms, TAB on OneBlock (no server restart)
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPO: ${{ github.repository }}
@@ -25,24 +25,20 @@ jobs:
           import os, subprocess, json, urllib.request
 
           CID = "12962e8c-2b72-4100-85a4-eea0b44d5b70"
-          TAB_P = f"/var/lib/pterodactyl/volumes/{CID}/plugins/TAB/config.yml"
-
-          raw = subprocess.run(["sudo", "-n", "cat", TAB_P], capture_output=True, text=True).stdout
-          new = raw.replace("%Viper-Mccore_", "%atomatrixcore_").replace("%viper-mccore_", "%atomatrixcore_")
-          if new != raw:
-              subprocess.run(["sudo", "-n", "tee", TAB_P], input=new, text=True, capture_output=True, check=True)
-              subprocess.run(["sudo", "-n", "chown", "pterodactyl:pterodactyl", TAB_P], check=True)
-
-          subprocess.run(["sudo", "-n", "docker", "exec", CID, "rcon-cli", "tab reload"], capture_output=True, text=True)
+          cmds = ["dm reload", "fancyholograms reload", "tab reload"]
+          res = []
+          for c in cmds:
+              r = subprocess.run(["sudo", "-n", "docker", "exec", CID, "rcon-cli", c], capture_output=True, text=True)
+              res.append(f"{c}: rc={r.returncode} {r.stdout.strip()}")
 
           payload = json.dumps({
-              "name": "tab-fix-reload",
+              "name": "ob-ui-reload",
               "head_sha": os.environ["SHA"],
               "status": "completed",
               "conclusion": "success",
               "output": {
-                  "title": "TAB Scoreboard Fixed & Reloaded",
-                  "summary": "```text\nRestored %atomatrixcore_* placeholders in TAB/config.yml and ran tab reload (no server restart).\n```"
+                  "title": "Reloaded UI Plugins on OneBlock",
+                  "summary": "```text\n" + "\n".join(res) + "\n```"
               }
           }).encode("utf-8")
 
@@ -53,7 +49,7 @@ jobs:
                   "Authorization": f"Bearer {os.environ['GH_TOKEN']}",
                   "Accept": "application/vnd.github+json",
                   "Content-Type": "application/json",
-                  "User-Agent": "mcbot-tab-fix"
+                  "User-Agent": "mcbot-ui-reload"
               },
               method="POST"
           )

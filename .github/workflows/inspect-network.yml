@@ -1,4 +1,4 @@
-name: Disable FoxGate on Lobby for Instant Join
+name: Diagnose OneBlock Connection
 
 on:
   push:
@@ -11,33 +11,50 @@ permissions:
   contents: read
 
 jobs:
-  disable_foxgate:
+  diag_ob:
     runs-on: self-hosted
     timeout-minutes: 5
     steps:
-      - name: Move FoxGate-Free.jar to backup and restart Lobby
+      - name: Check OneBlock paper-global.yml (redacted), server.properties, and Velocity/OneBlock logs
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPO: ${{ github.repository }}
           SHA: ${{ github.sha }}
         run: |
           python3 - <<'PY'
-          import os, subprocess, json, urllib.request
+          import os, subprocess, json, re, urllib.request
 
-          V_LOBBY = "/var/lib/pterodactyl/volumes/df7b528b-6e27-4f9a-86be-d9fc813b7a81"
-          bkp = "/var/lib/pterodactyl/backups/lobby-foxgate-disabled"
-          subprocess.run(["sudo", "-n", "mkdir", "-p", bkp], check=True)
-          r = subprocess.run(["sudo", "-n", "mv", f"{V_LOBBY}/plugins/FoxGate-Free.jar", f"{bkp}/FoxGate-Free.jar"], capture_output=True, text=True)
-          subprocess.run(["sudo", "-n", "docker", "restart", "df7b528b-6e27-4f9a-86be-d9fc813b7a81"], check=True)
+          vol_base = "/var/lib/pterodactyl/volumes"
+          V_PROXY = f"{vol_base}/f32ad6e8-551b-483d-bcca-fcc3fb593036"
+          V_ONEB  = f"{vol_base}/12962e8c-2b72-4100-85a4-eea0b44d5b70"
+
+          vel_sec = subprocess.run(["sudo", "-n", "cat", f"{V_PROXY}/forwarding.secret"], capture_output=True, text=True).stdout.strip()
+          pg = subprocess.run(["sudo", "-n", "cat", f"{V_ONEB}/config/paper-global.yml"], capture_output=True, text=True).stdout
+          pg_lines = []
+          in_p = False
+          for l in pg.splitlines():
+              if re.match(r'^proxies:', l): in_p = True
+              elif in_p and re.match(r'^\S', l): in_p = False
+              if in_p:
+                  if re.match(r'^\s*secret:', l):
+                      val = l.split(':', 1)[1].strip().strip("'\"")
+                      pg_lines.append(f"    secret: <MATCH={val == vel_sec} len={len(val)}>")
+                  else:
+                      pg_lines.append(l)
+
+          vel_log = subprocess.run(["sudo", "-n", "tail", "-n", "15", f"{V_PROXY}/logs/latest.log"], capture_output=True, text=True).stdout.strip()
+          ob_log = subprocess.run(["sudo", "-n", "tail", "-n", "15", f"{V_ONEB}/logs/latest.log"], capture_output=True, text=True).stdout.strip()
+
+          out = "=== ONEBLOCK paper-global.yml ===\n" + "\n".join(pg_lines) + "\n\n=== VELOCITY LOG ===\n" + vel_log + "\n\n=== ONEBLOCK LOG ===\n" + ob_log
 
           payload = json.dumps({
-              "name": "disable-foxgate-lobby",
+              "name": "ob-full-diag",
               "head_sha": os.environ["SHA"],
               "status": "completed",
               "conclusion": "success",
               "output": {
-                  "title": "Disabled FoxGate on Lobby",
-                  "summary": f"```text\nMoved FoxGate-Free.jar to {bkp} (rc={r.returncode}) and restarted Lobby.\n```"
+                  "title": "OneBlock Full Diagnostics",
+                  "summary": "```text\n" + out[:60000] + "\n```"
               }
           }).encode("utf-8")
 
@@ -48,7 +65,7 @@ jobs:
                   "Authorization": f"Bearer {os.environ['GH_TOKEN']}",
                   "Accept": "application/vnd.github+json",
                   "Content-Type": "application/json",
-                  "User-Agent": "mcbot-foxgate"
+                  "User-Agent": "mcbot-ob-diag"
               },
               method="POST"
           )

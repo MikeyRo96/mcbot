@@ -1,6 +1,9 @@
 name: Apply Velocity Network Config (With Backup & Rollback)
 
 on:
+  push:
+    branches:
+      - arena/ada7519d-mcbot
   workflow_dispatch:
 
 permissions:

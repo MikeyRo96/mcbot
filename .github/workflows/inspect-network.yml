@@ -1,4 +1,4 @@
-name: Ensure Velocity Is Running
+name: Clear [forced-hosts] in velocity.toml & Start Velocity
 
 on:
   push:
@@ -11,33 +11,38 @@ permissions:
   contents: read
 
 jobs:
-  ensure_velocity:
+  fix_forced_hosts:
     runs-on: self-hosted
     timeout-minutes: 5
     steps:
-      - name: Start Velocity if stopped and check docker ps + log
+      - name: Clear [forced-hosts] in velocity.toml and restart Velocity
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPO: ${{ github.repository }}
           SHA: ${{ github.sha }}
         run: |
           python3 - <<'PY'
-          import os, subprocess, json, time, urllib.request
+          import os, subprocess, json, re, time, urllib.request
 
           V_PROXY = "/var/lib/pterodactyl/volumes/f32ad6e8-551b-483d-bcca-fcc3fb593036"
-          r = subprocess.run(["sudo", "-n", "docker", "start", "f32ad6e8-551b-483d-bcca-fcc3fb593036"], capture_output=True, text=True)
-          time.sleep(5)
-          ps = subprocess.run(["sudo", "-n", "docker", "ps", "--format", "{{.Names}} | {{.Status}}"], capture_output=True, text=True).stdout.strip()
-          log = subprocess.run(["sudo", "-n", "tail", "-n", "15", f"{V_PROXY}/logs/latest.log"], capture_output=True, text=True).stdout.strip()
+          v_path = f"{V_PROXY}/velocity.toml"
+          vtoml = subprocess.run(["sudo", "-n", "cat", v_path], capture_output=True, text=True, check=True).stdout
+          vtoml = re.sub(r'\[forced-hosts\].*?(?=\n\[)', '[forced-hosts]\n', vtoml, flags=re.S)
+
+          subprocess.run(["sudo", "-n", "tee", v_path], input=vtoml, text=True, capture_output=True, check=True)
+          subprocess.run(["sudo", "-n", "chown", "pterodactyl:pterodactyl", v_path], check=True)
+          subprocess.run(["sudo", "-n", "docker", "restart", "f32ad6e8-551b-483d-bcca-fcc3fb593036"], check=True)
+          time.sleep(6)
+          log = subprocess.run(["sudo", "-n", "tail", "-n", "12", f"{V_PROXY}/logs/latest.log"], capture_output=True, text=True).stdout.strip()
 
           payload = json.dumps({
-              "name": "velocity-status-check",
+              "name": "velocity-forced-hosts-fix",
               "head_sha": os.environ["SHA"],
               "status": "completed",
               "conclusion": "success",
               "output": {
-                  "title": "Velocity Status Check",
-                  "summary": "```text\ndocker start rc=" + str(r.returncode) + "\n\n=== DOCKER PS ===\n" + ps + "\n\n=== VELOCITY LOG ===\n" + log + "\n```"
+                  "title": "Velocity [forced-hosts] Fix",
+                  "summary": "```text\n" + log + "\n```"
               }
           }).encode("utf-8")
 
@@ -48,7 +53,7 @@ jobs:
                   "Authorization": f"Bearer {os.environ['GH_TOKEN']}",
                   "Accept": "application/vnd.github+json",
                   "Content-Type": "application/json",
-                  "User-Agent": "mcbot-status"
+                  "User-Agent": "mcbot-fh"
               },
               method="POST"
           )

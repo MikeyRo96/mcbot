@@ -1,0 +1,211 @@
+name: Apply Velocity Network Config (With Backup & Rollback)
+
+on:
+  push:
+    branches:
+      - arena/ada7519d-mcbot
+  workflow_dispatch:
+
+permissions:
+  checks: write
+  contents: read
+
+jobs:
+  apply:
+    runs-on: self-hosted
+    timeout-minutes: 5
+    steps:
+      - name: Backup, apply minimal Velocity/backend fixes, verify, and report (redacted)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+        run: |
+          python3 - <<'PY'
+          import os, subprocess, json, re, time, urllib.request
+
+          lines_out = []
+          def log(*args):
+              s = " ".join(str(a) for a in args)
+              print(s)
+              lines_out.append(s)
+
+          def run_sudo(cmd):
+              r = subprocess.run(["sudo", "-n"] + cmd, capture_output=True, text=True, timeout=20)
+              return r.returncode, r.stdout, r.stderr
+
+          def read_file(path):
+              rc, out, err = run_sudo(["cat", path])
+              if rc != 0:
+                  raise RuntimeError(f"Failed to read {path}: {err}")
+              return out
+
+          def write_file(path, content):
+              p = subprocess.run(
+                  ["sudo", "-n", "tee", path],
+                  input=content,
+                  text=True,
+                  capture_output=True,
+                  timeout=20,
+              )
+              if p.returncode != 0:
+                  raise RuntimeError(f"Failed to write {path}: {p.stderr}")
+
+          vol_base = "/var/lib/pterodactyl/volumes"
+          ts = time.strftime("%Y%m%d-%H%M%S")
+          backup_dir = f"/var/lib/pterodactyl/backups/mcbot-config-{ts}"
+
+          # Server volume mapping
+          V_PROXY = f"{vol_base}/f32ad6e8-551b-483d-bcca-fcc3fb593036"
+          V_LOBBY = f"{vol_base}/df7b528b-6e27-4f9a-86be-d9fc813b7a81"
+          V_SURV  = f"{vol_base}/b0b4d978-4dbe-494d-be90-97913fcc3d78"
+          V_ONEB  = f"{vol_base}/12962e8c-2b72-4100-85a4-eea0b44d5b70"
+          V_BOX   = f"{vol_base}/5dd89bb1-9ce8-4be6-a3c4-30b4de7f23b3"
+
+          targets = [
+              f"{V_PROXY}/velocity.toml",
+              f"{V_LOBBY}/config/paper-global.yml",
+              f"{V_SURV}/config/paper-global.yml",
+              f"{V_ONEB}/server.properties",
+              f"{V_ONEB}/config/paper-global.yml",
+              f"{V_BOX}/server.properties",
+          ]
+
+          log(f"=== 1. CREATING BACKUP IN {backup_dir} ===")
+          rc, _, err = run_sudo(["mkdir", "-p", backup_dir])
+          if rc != 0:
+              raise RuntimeError(f"Backup mkdir failed: {err}")
+
+          backup_map = {}
+          for idx, path in enumerate(targets):
+              bpath = f"{backup_dir}/{idx}_{os.path.basename(path)}"
+              rc, _, err = run_sudo(["cp", "-a", path, bpath])
+              if rc != 0:
+                  raise RuntimeError(f"Backup copy failed for {path}: {err}")
+              backup_map[path] = bpath
+          log(f"Backed up {len(backup_map)} files successfully.")
+
+          def restore_all():
+              log("!!! ROLLING BACK FROM BACKUP !!!")
+              for orig, bkp in backup_map.items():
+                  run_sudo(["cp", "-a", bkp, orig])
+              log("Rollback completed.")
+
+          try:
+              # Read forwarding.secret (never print/log)
+              secret = read_file(f"{V_PROXY}/forwarding.secret").strip()
+              if not secret:
+                  raise RuntimeError("forwarding.secret is empty!")
+
+              log("\n=== 2. UPDATING velocity.toml ===")
+              vtoml = read_file(f"{V_PROXY}/velocity.toml")
+              vtoml_new = re.sub(
+                  r'^(\s*player-info-forwarding-mode\s*=\s*)"[^"]*"',
+                  r'\1"modern"',
+                  vtoml,
+                  flags=re.M
+              )
+              vtoml_new = re.sub(
+                  r'^(\s*lobby\s*=\s*)"127\.0\.0\.1:25566"',
+                  r'\1"172.18.0.1:25566"',
+                  vtoml_new,
+                  flags=re.M
+              )
+              if not re.search(r'^\s*boxpvp\s*=', vtoml_new, re.M):
+                  vtoml_new = re.sub(
+                      r'^(\s*oneblock\s*=\s*"[^"]+"\s*\n)',
+                      r'\1\tboxpvp = "169.58.65.236:25572"\n',
+                      vtoml_new,
+                      flags=re.M
+                  )
+              write_file(f"{V_PROXY}/velocity.toml", vtoml_new)
+              log("Updated velocity.toml: forwarding-mode=modern, lobby=172.18.0.1:25566, added boxpvp=169.58.65.236:25572")
+
+              log("\n=== 3. UPDATING server.properties (OneBlock & BoxPvP) ===")
+              for name, vdir in [("OneBlock", V_ONEB), ("BoxPvP", V_BOX)]:
+                  sp_path = f"{vdir}/server.properties"
+                  sp = read_file(sp_path)
+                  sp_new = re.sub(r'^online-mode=true\s*$', 'online-mode=false', sp, flags=re.M)
+                  write_file(sp_path, sp_new)
+                  log(f"Updated {name} server.properties: online-mode=false")
+
+              log("\n=== 4. UPDATING config/paper-global.yml (Lobby, Survival, OneBlock) ===")
+              for name, vdir in [("Lobby", V_LOBBY), ("Survival", V_SURV), ("OneBlock", V_ONEB)]:
+                  pg_path = f"{vdir}/config/paper-global.yml"
+                  pg = read_file(pg_path)
+                  # Replace inside proxies.velocity block
+                  lines = pg.splitlines(keepends=True)
+                  out_lines = []
+                  in_proxies = False
+                  in_velocity = False
+                  for line in lines:
+                      if re.match(r'^proxies:\s*$', line):
+                          in_proxies = True
+                          in_velocity = False
+                      elif in_proxies and re.match(r'^\S', line):
+                          in_proxies = False
+                          in_velocity = False
+                      elif in_proxies and re.match(r'^  velocity:\s*$', line):
+                          in_velocity = True
+                      elif in_velocity and re.match(r'^  \S', line):
+                          in_velocity = False
+
+                      if in_velocity:
+                          if re.match(r'^    enabled:\s*', line):
+                              line = "    enabled: true\n"
+                          elif re.match(r'^    online-mode:\s*', line):
+                              line = "    online-mode: false\n"
+                          elif re.match(r'^    secret:\s*', line):
+                              line = f"    secret: '{secret}'\n"
+                      out_lines.append(line)
+                  write_file(pg_path, "".join(out_lines))
+                  log(f"Updated {name} config/paper-global.yml: velocity.enabled=true, online-mode=false, secret=<MATCHES_VELOCITY>")
+
+              log("\n=== 5. VERIFYING ALL CHANGES ===")
+              vcheck = read_file(f"{V_PROXY}/velocity.toml")
+              assert 'player-info-forwarding-mode = "modern"' in vcheck, "forwarding mode not modern"
+              assert 'lobby = "172.18.0.1:25566"' in vcheck, "lobby address not updated"
+              assert 'boxpvp = "169.58.65.236:25572"' in vcheck, "boxpvp not added"
+
+              for name, vdir in [("OneBlock", V_ONEB), ("BoxPvP", V_BOX)]:
+                  sp_chk = read_file(f"{vdir}/server.properties")
+                  assert re.search(r'^online-mode=false\s*$', sp_chk, re.M), f"{name} online-mode not false"
+
+              for name, vdir in [("Lobby", V_LOBBY), ("Survival", V_SURV), ("OneBlock", V_ONEB)]:
+                  pg_chk = read_file(f"{vdir}/config/paper-global.yml")
+                  assert "enabled: true" in pg_chk, f"{name} velocity.enabled not true"
+                  assert f"secret: '{secret}'" in pg_chk, f"{name} velocity.secret mismatch"
+
+              log("ALL VERIFICATION CHECKS PASSED!")
+              conclusion = "success"
+          except Exception as e:
+              log("ERROR:", str(e))
+              restore_all()
+              conclusion = "failure"
+
+          payload = json.dumps({
+              "name": "network-apply-report",
+              "head_sha": os.environ["SHA"],
+              "status": "completed",
+              "conclusion": conclusion,
+              "output": {
+                  "title": "Velocity Network Config Apply Report",
+                  "summary": "```text\n" + "\n".join(lines_out)[:60000] + "\n```"
+              }
+          }).encode("utf-8")
+
+          req = urllib.request.Request(
+              f"https://api.github.com/repos/{os.environ['REPO']}/check-runs",
+              data=payload,
+              headers={
+                  "Authorization": f"Bearer {os.environ['GH_TOKEN']}",
+                  "Accept": "application/vnd.github+json",
+                  "Content-Type": "application/json",
+                  "User-Agent": "mcbot-applier"
+              },
+              method="POST"
+          )
+          urllib.request.urlopen(req, timeout=20).read()
+          if conclusion != "success":
+              raise SystemExit(1)
+          PY

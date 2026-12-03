@@ -1,4 +1,4 @@
-name: Read Sample FancyHolograms JSONs
+name: Translate All 32 FancyHolograms JSONs (Including Small Caps) & Restart
 
 on:
   push:
@@ -11,31 +11,109 @@ permissions:
   contents: read
 
 jobs:
-  read_fh_json:
+  tr_fh_all:
     runs-on: self-hosted
     timeout-minutes: 5
     steps:
-      - name: Read spawn-welcome.json and npc_rewards.json
+      - name: Translate all FancyHolograms migrated/*.json (Small Caps + Normal) and restart OneBlock
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPO: ${{ github.repository }}
           SHA: ${{ github.sha }}
         run: |
           python3 - <<'PY'
-          import os, subprocess, json, urllib.request
+          import os, subprocess, json, re, glob, urllib.request
 
           HDIR = "/var/lib/pterodactyl/volumes/12962e8c-2b72-4100-85a4-eea0b44d5b70/plugins/FancyHolograms/data/holograms/migrated"
-          a = subprocess.run(["sudo", "-n", "cat", f"{HDIR}/spawn-welcome.json"], capture_output=True, text=True).stdout
-          b = subprocess.run(["sudo", "-n", "cat", f"{HDIR}/npc_rewards.json"], capture_output=True, text=True).stdout
+
+          SC_MAP = str.maketrans(
+              "ᴀʙᴄᴅᴇꜰɢʜɪᴊᴋʟᴍɴᴏᴘǫʀsᴛᴜᴠᴡxʏᴢ",
+              "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+          )
+
+          REPL = [
+              ("WELCOME TO:", "BUN VENIT LA:"),
+              ("WELCOME TO", "BUN VENIT LA"),
+              ("CLICK NPC", "APASA NPC"),
+              ("CLICK TO OPEN", "APASA PENTRU A DESCHIDE"),
+              ("CLICK TO VIEW", "APASA PENTRU A VEDEA"),
+              ("CLICK HERE", "APASA AICI"),
+              ("DAILY REWARDS", "RECOMPENSE ZILNICE"),
+              ("COIN SHOP", "MAGAZIN MONEDE"),
+              ("CRATE KEY SHOP", "MAGAZIN CHEI"),
+              ("CRATE KEYS", "CHEI CUFERE"),
+              ("KEY TRADER", "SCHIMB CHEI"),
+              ("MINION SHOP", "MAGAZIN MINIONI"),
+              ("MINIONS", "MINIONI"),
+              ("PLAYER VAULTS", "SEIFURI"),
+              ("VAULTS", "SEIFURI"),
+              ("PLAYTIME REWARDS", "RECOMPENSE TIMP JUCAT"),
+              ("PLAYTIME", "TIMP JUCAT"),
+              ("SERVER SHOP", "MAGAZIN"),
+              ("SHOP", "MAGAZIN"),
+              ("MOB COINS", "MONEDE MOBI"),
+              ("SKILLS", "ABILITATI"),
+              ("QUESTS", "MISIUNI"),
+              ("JOBS", "JOBURI"),
+              ("RANKS", "GRADE"),
+              ("KITS", "KITURI"),
+              ("COSMETICS", "COSMETICE"),
+              ("TOP ISLANDS", "TOP INSULE"),
+              ("TOP BALANCE", "TOP BANI"),
+              ("TOP KILLS", "TOP UCIDERI"),
+              ("TOP DEATHS", "TOP DECESE"),
+              ("TOP PLAYTIME", "TOP TIMP JUCAT"),
+              ("TOP PARKOUR", "TOP PARKOUR"),
+              ("TOP COINS", "TOP MONEDE"),
+              ("PVP ARENA", "ARENA PVP"),
+              ("CHESTSHOP", "MAGAZIN CUFERE"),
+              ("TUTORIAL", "TUTORIAL"),
+              ("PARKOUR", "PARKOUR"),
+              ("DISCORD", "DISCORD"),
+          ]
+
+          def tr_line(line):
+              # Preserve placeholders %...%
+              parts = re.split(r'(%[^%]+%)', line)
+              out = []
+              for i, part in enumerate(parts):
+                  if i % 2 == 1:
+                      out.append(part)
+                  else:
+                      norm = part.translate(SC_MAP)
+                      for a, b in REPL:
+                          norm = re.sub(re.escape(a), b, norm, flags=re.IGNORECASE)
+                      out.append(norm)
+              return "".join(out)
+
+          count = 0
+          for p in glob.glob(f"{HDIR}/*.json"):
+              raw = subprocess.run(["sudo", "-n", "cat", p], capture_output=True, text=True).stdout
+              data = json.loads(raw)
+              changed = False
+              for item in data:
+                  td = item.get("text_data", {})
+                  if "text" in td and isinstance(td["text"], list):
+                      new_lines = [tr_line(l) for l in td["text"]]
+                      if new_lines != td["text"]:
+                          td["text"] = new_lines
+                          changed = True
+              if changed:
+                  out_json = json.dumps(data, indent=2, ensure_ascii=False)
+                  subprocess.run(["sudo", "-n", "tee", p], input=out_json, text=True, capture_output=True, check=True)
+                  subprocess.run(["sudo", "-n", "chown", "pterodactyl:pterodactyl", p], check=True)
+                  count += 1
+
+          subprocess.run(["sudo", "-n", "docker", "restart", "12962e8c-2b72-4100-85a4-eea0b44d5b70"], check=True)
 
           payload = json.dumps({
-              "name": "fh-sample",
+              "name": "fh-json-tr2",
               "head_sha": os.environ["SHA"],
               "status": "completed",
               "conclusion": "success",
               "output": {
-                  "title": "FancyHolograms Sample",
-                  "summary": "```json\n" + (a + "\n---\n" + b)[:60000] + "\n```"
+                  "title": "FancyHolograms Translated (Small Caps + Normal)",
+                  "summary": f"```text\nTranslated {count} FancyHolograms JSON files and restarted OneBlock.\n```"
               }
           }).encode("utf-8")
 
@@ -46,7 +124,7 @@ jobs:
                   "Authorization": f"Bearer {os.environ['GH_TOKEN']}",
                   "Accept": "application/vnd.github+json",
                   "Content-Type": "application/json",
-                  "User-Agent": "mcbot-fh-sample"
+                  "User-Agent": "mcbot-fh-tr2"
               },
               method="POST"
           )

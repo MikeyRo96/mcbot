@@ -1,4 +1,4 @@
-name: Set Clean Romanian Text in spawn-text.json & Restart OneBlock
+name: Translate NPC Backend Plugins (AxRewards, AxMinions, AxVaults, EconomyShopGUI, Quests)
 
 on:
   push:
@@ -11,49 +11,82 @@ permissions:
   contents: read
 
 jobs:
-  set_spawn_text:
+  tr_npc_plugins:
     runs-on: self-hosted
     timeout-minutes: 5
     steps:
-      - name: Set clean Romanian text in spawn-text.json and restart OneBlock
+      - name: Stop OneBlock, translate NPC plugin message files, and start OneBlock
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPO: ${{ github.repository }}
           SHA: ${{ github.sha }}
         run: |
           python3 - <<'PY'
-          import os, subprocess, json, urllib.request
+          import os, subprocess, json, re, urllib.request
 
           CID = "12962e8c-2b72-4100-85a4-eea0b44d5b70"
-          P = f"/var/lib/pterodactyl/volumes/{CID}/plugins/FancyHolograms/data/holograms/migrated/spawn-text.json"
+          PDIR = f"/var/lib/pterodactyl/volumes/{CID}/plugins"
 
           subprocess.run(["sudo", "-n", "docker", "stop", CID], check=True)
-          raw = subprocess.run(["sudo", "-n", "cat", P], capture_output=True, text=True).stdout
-          data = json.loads(raw)
 
-          data[0]["text_data"]["text"] = [
-              "&fÎncepe-ți &baventura &fcreându-ți",
-              "&finsula ta cu &6/ob&f.",
-              "",
-              "&fContinuă să &csparți &fblocul principal",
-              "&fpentru a &eavansa &fși a deveni cel mai bun!",
-              "",
-              "&fCumpără &#%atomatrixcore_primary_branding_color%GRADE &fși &#%atomatrixcore_primary_branding_color%CHEI CUFERE",
-              "&fde pe &6store.viper-mc.xyz"
+          REPL = [
+              ("You don't have permission", "Nu ai permisiunea"),
+              ("You do not have permission", "Nu ai permisiunea"),
+              ("Not enough money", "Nu ai destui bani"),
+              ("You don't have enough money", "Nu ai destui bani"),
+              ("Successfully purchased", "Ai cumpărat cu succes"),
+              ("Successfully sold", "Ai vândut cu succes"),
+              ("Claimed", "Revendicat"),
+              ("Already claimed", "Deja revendicat"),
+              ("Not available", "Indisponibil"),
+              ("Available", "Disponibil"),
+              ("Locked", "Blocat"),
+              ("Unlocked", "Deblocat"),
+              ("Click to claim", "Apasă pentru a revendica"),
+              ("Click to buy", "Apasă pentru a cumpăra"),
+              ("Click to sell", "Apasă pentru a vinde"),
+              ("Click to open", "Apasă pentru a deschide"),
+              ("Next Page", "Pagina Următoare"),
+              ("Previous Page", "Pagina Anterioară"),
+              ("Close", "Închide"),
+              ("Back", "Înapoi"),
+              ("Vault", "Seif"),
+              ("Minion", "Minion"),
+              ("Shop", "Magazin"),
+              ("Quest", "Misiune"),
+              ("Reward", "Recompensă"),
           ]
 
-          subprocess.run(["sudo", "-n", "tee", P], input=json.dumps(data, indent=2, ensure_ascii=False), text=True, capture_output=True, check=True)
-          subprocess.run(["sudo", "-n", "chown", "pterodactyl:pterodactyl", P], check=True)
+          targets = [
+              f"{PDIR}/AxRewards/lang.yml",
+              f"{PDIR}/AxMinions/lang.yml",
+              f"{PDIR}/AxVaults/lang.yml",
+              f"{PDIR}/EconomyShopGUI/LanguageFiles/lang-en.yml",
+              f"{PDIR}/Quests/lang/en-US/strings.yml",
+          ]
+
+          changed = 0
+          for t in targets:
+              if subprocess.run(["sudo", "-n", "test", "-f", t]).returncode == 0:
+                  raw = subprocess.run(["sudo", "-n", "cat", t], capture_output=True, text=True).stdout
+                  new = raw
+                  for a, b in REPL:
+                      new = re.sub(re.escape(a), b, new, flags=re.IGNORECASE)
+                  if new != raw:
+                      subprocess.run(["sudo", "-n", "tee", t], input=new, text=True, capture_output=True, check=True)
+                      subprocess.run(["sudo", "-n", "chown", "pterodactyl:pterodactyl", t], check=True)
+                      changed += 1
+
           subprocess.run(["sudo", "-n", "docker", "start", CID], check=True)
 
           payload = json.dumps({
-              "name": "spawn-text-clean",
+              "name": "ob-npc-plugins-tr",
               "head_sha": os.environ["SHA"],
               "status": "completed",
               "conclusion": "success",
               "output": {
-                  "title": "spawn-text.json Set to Clean Romanian",
-                  "summary": "```text\nUpdated spawn-text.json to clean Romanian with store.viper-mc.xyz and restarted OneBlock.\n```"
+                  "title": "NPC Plugins Translated",
+                  "summary": f"```text\nTranslated {changed} NPC plugin language files and restarted OneBlock.\n```"
               }
           }).encode("utf-8")
 
@@ -64,7 +97,7 @@ jobs:
                   "Authorization": f"Bearer {os.environ['GH_TOKEN']}",
                   "Accept": "application/vnd.github+json",
                   "Content-Type": "application/json",
-                  "User-Agent": "mcbot-st3"
+                  "User-Agent": "mcbot-npc-tr"
               },
               method="POST"
           )

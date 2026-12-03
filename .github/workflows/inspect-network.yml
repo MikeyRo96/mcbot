@@ -1,4 +1,4 @@
-name: Translate OneBlock Holograms & Menus + Apply Latency Restart
+name: Find Domain & Brand Across OneBlock & Lobby
 
 on:
   push:
@@ -11,119 +11,43 @@ permissions:
   contents: read
 
 jobs:
-  translate_and_restart:
+  find_brand:
     runs-on: self-hosted
     timeout-minutes: 5
     steps:
-      - name: Backup & translate OneBlock FancyHolograms + DeluxeMenus and restart servers
+      - name: Check domain/brand in Lobby and OneBlock configs
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPO: ${{ github.repository }}
           SHA: ${{ github.sha }}
         run: |
           python3 - <<'PY'
-          import os, subprocess, json, re, glob, urllib.request
+          import os, subprocess, json, urllib.request
 
-          V_ONEB = "/var/lib/pterodactyl/volumes/12962e8c-2b72-4100-85a4-eea0b44d5b70"
-          BK = "/var/lib/pterodactyl/backups/oneblock-en-backup"
-          subprocess.run(["sudo", "-n", "mkdir", "-p", f"{BK}/holograms", f"{BK}/gui_menus"], check=True)
-          subprocess.run(["sudo", "-n", "bash", "-c", f"cp -a {V_ONEB}/plugins/FancyHolograms/data/. {BK}/holograms/ 2>/dev/null || true"], check=True)
-          subprocess.run(["sudo", "-n", "bash", "-c", f"cp -a {V_ONEB}/plugins/DeluxeMenus/gui_menus/. {BK}/gui_menus/ 2>/dev/null || true"], check=True)
+          V_LOBBY = "/var/lib/pterodactyl/volumes/df7b528b-6e27-4f9a-86be-d9fc813b7a81"
+          V_ONEB  = "/var/lib/pterodactyl/volumes/12962e8c-2b72-4100-85a4-eea0b44d5b70"
 
-          REPL = [
-              ("Click to open", "Click pentru a deschide"),
-              ("Click to view", "Click pentru a vedea"),
-              ("Click to claim", "Click pentru a revendica"),
-              ("Click to buy", "Click pentru a cumpăra"),
-              ("Click to purchase", "Click pentru a cumpăra"),
-              ("Click to select", "Click pentru a selecta"),
-              ("Click to join", "Click pentru a intra"),
-              ("Click to start", "Click pentru a începe"),
-              ("Click to teleport", "Click pentru a te teleporta"),
-              ("Click here", "Click aici"),
-              ("Left-Click", "Click-Stânga"),
-              ("Right-Click", "Click-Dreapta"),
-              ("Left Click", "Click Stânga"),
-              ("Right Click", "Click Dreapta"),
-              ("Daily Rewards", "Recompense Zilnice"),
-              ("Coin Shop", "Magazin Monede"),
-              ("Crate Keys", "Chei Cufere"),
-              ("Key Trader", "Schimb Chei"),
-              ("Minion Shop", "Magazin Minioni"),
-              ("Player Vaults", "Seifuri Jucător"),
-              ("Playtime Rewards", "Recompense Timp Jucat"),
-              ("Server Shop", "Magazin Server"),
-              ("Skills", "Abilități"),
-              ("Quests", "Misiuni"),
-              ("Jobs", "Joburi"),
-              ("Ranks", "Grade"),
-              ("Kits", "Kituri"),
-              ("Cosmetics", "Cosmetice"),
-              ("Particles", "Particule"),
-              ("Pets", "Animale"),
-              ("Emotes", "Emote-uri"),
-              ("Chat Colors", "Culori Chat"),
-              ("Player Tags", "Tag-uri Jucător"),
-              ("Sell Wands", "Baghete Vânzare"),
-              ("Tutorial", "Tutorial"),
-              ("Parkour", "Parkour"),
-              ("Mob Coins", "Monede Mobi"),
-              ("Balance:", "Balanță:"),
-              ("Price:", "Preț:"),
-              ("Cost:", "Cost:"),
-              ("Unlocked", "Deblocat"),
-              ("Locked", "Blocat"),
-              ("Available", "Disponibil"),
-              ("Unavailable", "Indisponibil"),
-              ("Close", "Închide"),
-              ("Back", "Înapoi"),
-              ("Next Page", "Pagina Următoare"),
-              ("Previous Page", "Pagina Anterioară"),
-              ("Information", "Informații"),
-              ("Requirements", "Cerințe"),
-              ("Rewards", "Recompense"),
-              ("Welcome to", "Bun venit la"),
-              ("OneBlock", "OneBlock"),
-          ]
+          def sh(cmd):
+              return subprocess.run(cmd, capture_output=True, text=True).stdout.strip()
 
-          def translate_text(txt):
-              for en, ro in REPL:
-                  txt = re.sub(re.escape(en), ro, txt, flags=re.IGNORECASE)
-              return txt
+          lobby_tab = sh(["sudo", "-n", "grep", "-iE", "viper|play\\.|\\.ro|\\.net|\\.com|discord", f"{V_LOBBY}/plugins/TAB/config.yml"])
+          ob_tab = sh(["sudo", "-n", "head", "-n", "40", f"{V_ONEB}/plugins/TAB/config.yml"])
+          ob_motd = sh(["sudo", "-n", "cat", f"{V_ONEB}/plugins/MiniMOTD/main.conf"])
 
-          holo_count = 0
-          for p in glob.glob(f"{V_ONEB}/plugins/FancyHolograms/data/*.yml"):
-              raw = subprocess.run(["sudo", "-n", "cat", p], capture_output=True, text=True).stdout
-              new = translate_text(raw)
-              if new != raw:
-                  subprocess.run(["sudo", "-n", "tee", p], input=new, text=True, capture_output=True, check=True)
-                  subprocess.run(["sudo", "-n", "chown", "pterodactyl:pterodactyl", p], check=True)
-                  holo_count += 1
-
-          menu_count = 0
-          for p in glob.glob(f"{V_ONEB}/plugins/DeluxeMenus/gui_menus/*.yml"):
-              raw = subprocess.run(["sudo", "-n", "cat", p], capture_output=True, text=True).stdout
-              new = translate_text(raw)
-              if new != raw:
-                  subprocess.run(["sudo", "-n", "tee", p], input=new, text=True, capture_output=True, check=True)
-                  subprocess.run(["sudo", "-n", "chown", "pterodactyl:pterodactyl", p], check=True)
-                  menu_count += 1
-
-          for cid in [
-              "df7b528b-6e27-4f9a-86be-d9fc813b7a81",
-              "b0b4d978-4dbe-494d-be90-97913fcc3d78",
-              "12962e8c-2b72-4100-85a4-eea0b44d5b70",
-          ]:
-              subprocess.run(["sudo", "-n", "docker", "restart", cid], check=True)
+          out = (
+              "=== LOBBY TAB ===\n" + lobby_tab[:3000] +
+              "\n\n=== ONEBLOCK TAB ===\n" + ob_tab[:3000] +
+              "\n\n=== ONEBLOCK MINIMOTD ===\n" + ob_motd[:2000]
+          )
 
           payload = json.dumps({
-              "name": "ob-translate-opt",
+              "name": "brand-check",
               "head_sha": os.environ["SHA"],
               "status": "completed",
               "conclusion": "success",
               "output": {
-                  "title": "OneBlock Translated & Optimized",
-                  "summary": f"```text\nBacked up to {BK}.\nTranslated {holo_count} FancyHolograms files and {menu_count} DeluxeMenus files.\nRestarted Lobby, Survival, and OneBlock with network-compression-threshold=-1.\n```"
+                  "title": "Brand & Domain Check",
+                  "summary": "```text\n" + out[:60000] + "\n```"
               }
           }).encode("utf-8")
 
@@ -134,7 +58,7 @@ jobs:
                   "Authorization": f"Bearer {os.environ['GH_TOKEN']}",
                   "Accept": "application/vnd.github+json",
                   "Content-Type": "application/json",
-                  "User-Agent": "mcbot-ob-tr"
+                  "User-Agent": "mcbot-brand"
               },
               method="POST"
           )

@@ -1,4 +1,4 @@
-name: Clear [forced-hosts] in velocity.toml & Start Velocity
+name: Check Lobby Log on Joining World
 
 on:
   push:
@@ -11,37 +11,29 @@ permissions:
   contents: read
 
 jobs:
-  fix_forced_hosts:
+  check_lobby:
     runs-on: self-hosted
     timeout-minutes: 5
     steps:
-      - name: Clear [forced-hosts] in velocity.toml and restart Velocity
+      - name: Tail Lobby latest.log
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPO: ${{ github.repository }}
           SHA: ${{ github.sha }}
         run: |
           python3 - <<'PY'
-          import os, subprocess, json, re, time, urllib.request
+          import os, subprocess, json, urllib.request
 
-          V_PROXY = "/var/lib/pterodactyl/volumes/f32ad6e8-551b-483d-bcca-fcc3fb593036"
-          v_path = f"{V_PROXY}/velocity.toml"
-          vtoml = subprocess.run(["sudo", "-n", "cat", v_path], capture_output=True, text=True, check=True).stdout
-          vtoml = re.sub(r'\[forced-hosts\].*?(?=\n\[)', '[forced-hosts]\n', vtoml, flags=re.S)
-
-          subprocess.run(["sudo", "-n", "tee", v_path], input=vtoml, text=True, capture_output=True, check=True)
-          subprocess.run(["sudo", "-n", "chown", "pterodactyl:pterodactyl", v_path], check=True)
-          subprocess.run(["sudo", "-n", "docker", "restart", "f32ad6e8-551b-483d-bcca-fcc3fb593036"], check=True)
-          time.sleep(6)
-          log = subprocess.run(["sudo", "-n", "tail", "-n", "12", f"{V_PROXY}/logs/latest.log"], capture_output=True, text=True).stdout.strip()
+          V_LOBBY = "/var/lib/pterodactyl/volumes/df7b528b-6e27-4f9a-86be-d9fc813b7a81"
+          log = subprocess.run(["sudo", "-n", "tail", "-n", "20", f"{V_LOBBY}/logs/latest.log"], capture_output=True, text=True).stdout.strip()
 
           payload = json.dumps({
-              "name": "velocity-forced-hosts-fix",
+              "name": "lobby-join-log",
               "head_sha": os.environ["SHA"],
               "status": "completed",
               "conclusion": "success",
               "output": {
-                  "title": "Velocity [forced-hosts] Fix",
+                  "title": "Lobby Join Log",
                   "summary": "```text\n" + log + "\n```"
               }
           }).encode("utf-8")
@@ -53,7 +45,7 @@ jobs:
                   "Authorization": f"Bearer {os.environ['GH_TOKEN']}",
                   "Accept": "application/vnd.github+json",
                   "Content-Type": "application/json",
-                  "User-Agent": "mcbot-fh"
+                  "User-Agent": "mcbot-lobby-log"
               },
               method="POST"
           )

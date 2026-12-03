@@ -1,4 +1,4 @@
-name: Set Viper-Mc Branding & Domain Across OneBlock
+name: Translate OneBlock TAB, Scoreboard & Plugin Locales + Restart
 
 on:
   push:
@@ -11,65 +11,70 @@ permissions:
   contents: read
 
 jobs:
-  brand_ob:
+  tr_ob_all:
     runs-on: self-hosted
     timeout-minutes: 5
     steps:
-      - name: Update AtomatrixCore, MiniMOTD, TAB, Holograms, Menus, Announcements with Viper-Mc & play.viper-mc.xyz
+      - name: Translate TAB header/footer/scoreboard & plugin locales on OneBlock, then restart
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPO: ${{ github.repository }}
           SHA: ${{ github.sha }}
         run: |
           python3 - <<'PY'
-          import os, subprocess, json, re, glob, urllib.request
+          import os, subprocess, json, re, urllib.request
 
           V_ONEB = "/var/lib/pterodactyl/volumes/12962e8c-2b72-4100-85a4-eea0b44d5b70"
 
-          REPL = [
-              ("atomatrix.gg", "play.viper-mc.xyz"),
-              ("store.example.net", "store.viper-mc.xyz"),
-              ("store.example.com", "store.viper-mc.xyz"),
-              ("play.example.com", "play.viper-mc.xyz"),
-              ("discord.gg/example", "discord.gg/vipermc"),
-              ("Atomatrix", "Viper-Mc"),
+          TAB_REPL = [
+              ("Purchase Ranks & Crate Keys at:", "Cumpără Grade & Chei pe:"),
+              ("ᴘʟᴀʏᴇʀs:", "ᴊᴜᴄᴀ̆ᴛᴏʀɪ:"),
+              ("Players:", "Jucători:"),
+              ("Island Level", "Nivel Insulă"),
+              ("Island:", "Insulă:"),
+              ("Money:", "Bani:"),
+              ("Balance:", "Balanță:"),
+              ("Coins:", "Monede:"),
+              ("Kills:", "Ucideri:"),
+              ("Deaths:", "Decese:"),
+              ("Playtime:", "Timp Jucat:"),
+              ("Rank:", "Grad:"),
+              ("Online:", "Online:"),
+              ("Server:", "Server:"),
           ]
 
-          def patch_file(path):
-              if not os.path.exists(path):
-                  return False
-              raw = subprocess.run(["sudo", "-n", "cat", path], capture_output=True, text=True).stdout
-              new = raw
-              for a, b in REPL:
-                  new = re.sub(re.escape(a), b, new, flags=re.IGNORECASE)
-              if new != raw:
-                  subprocess.run(["sudo", "-n", "tee", path], input=new, text=True, capture_output=True, check=True)
-                  subprocess.run(["sudo", "-n", "chown", "pterodactyl:pterodactyl", path], check=True)
-                  return True
-              return False
+          tab_path = f"{V_ONEB}/plugins/TAB/config.yml"
+          raw = subprocess.run(["sudo", "-n", "cat", tab_path], capture_output=True, text=True).stdout
+          new = raw
+          for a, b in TAB_REPL:
+              new = new.replace(a, b)
+          if new != raw:
+              subprocess.run(["sudo", "-n", "tee", tab_path], input=new, text=True, capture_output=True, check=True)
+              subprocess.run(["sudo", "-n", "chown", "pterodactyl:pterodactyl", tab_path], check=True)
 
-          changed = 0
-          for p in (
-              [f"{V_ONEB}/plugins/AtomatrixCore/config.yml",
-               f"{V_ONEB}/plugins/MiniMOTD/main.conf",
-               f"{V_ONEB}/plugins/TAB/config.yml",
-               f"{V_ONEB}/plugins/Infiniteannouncements/config.yml"] +
-              glob.glob(f"{V_ONEB}/plugins/FancyHolograms/data/*.yml") +
-              glob.glob(f"{V_ONEB}/plugins/DeluxeMenus/gui_menus/*.yml")
-          ):
-              if patch_file(p):
-                  changed += 1
+          # Set locale to ro where supported
+          for cfg, pat, rep in [
+              (f"{V_ONEB}/plugins/Essentials/config.yml", r'^#?\s*locale:.*$', 'locale: ro'),
+              (f"{V_ONEB}/plugins/AuraSkills/config.yml", r'^locale:.*$', 'locale: ro'),
+              (f"{V_ONEB}/plugins/Jobs/generalConfig.yml", r'^locale-language:.*$', 'locale-language: ro'),
+          ]:
+              if os.path.exists(cfg):
+                  c_raw = subprocess.run(["sudo", "-n", "cat", cfg], capture_output=True, text=True).stdout
+                  c_new = re.sub(pat, rep, c_raw, flags=re.M)
+                  if c_new != c_raw:
+                      subprocess.run(["sudo", "-n", "tee", cfg], input=c_new, text=True, capture_output=True, check=True)
+                      subprocess.run(["sudo", "-n", "chown", "pterodactyl:pterodactyl", cfg], check=True)
 
           subprocess.run(["sudo", "-n", "docker", "restart", "12962e8c-2b72-4100-85a4-eea0b44d5b70"], check=True)
 
           payload = json.dumps({
-              "name": "ob-brand-apply",
+              "name": "ob-tab-locales",
               "head_sha": os.environ["SHA"],
               "status": "completed",
               "conclusion": "success",
               "output": {
-                  "title": "Viper-Mc Branding Applied to OneBlock",
-                  "summary": f"```text\nUpdated {changed} config/menu/hologram files on OneBlock with Viper-Mc, play.viper-mc.xyz, store.viper-mc.xyz, discord.gg/vipermc and restarted OneBlock.\n```"
+                  "title": "OneBlock TAB, Scoreboard & Locales Translated",
+                  "summary": "```text\nTranslated TAB header/footer/scoreboard, set ro locale in Essentials/AuraSkills/Jobs, and restarted OneBlock.\n```"
               }
           }).encode("utf-8")
 
@@ -80,7 +85,7 @@ jobs:
                   "Authorization": f"Bearer {os.environ['GH_TOKEN']}",
                   "Accept": "application/vnd.github+json",
                   "Content-Type": "application/json",
-                  "User-Agent": "mcbot-ob-brand"
+                  "User-Agent": "mcbot-ob-tab"
               },
               method="POST"
           )

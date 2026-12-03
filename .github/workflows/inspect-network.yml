@@ -1,4 +1,4 @@
-name: Check Lobby & Velocity Join Logs
+name: Start Lobby & Velocity
 
 on:
   push:
@@ -11,33 +11,37 @@ permissions:
   contents: read
 
 jobs:
-  check_join:
+  start_if_stopped:
     runs-on: self-hosted
     timeout-minutes: 5
     steps:
-      - name: Read Lobby & Velocity latest.log
+      - name: Start Lobby and Velocity containers
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPO: ${{ github.repository }}
           SHA: ${{ github.sha }}
         run: |
           python3 - <<'PY'
-          import os, subprocess, json, urllib.request
+          import os, subprocess, json, time, urllib.request
 
-          V_PROXY = "/var/lib/pterodactyl/volumes/f32ad6e8-551b-483d-bcca-fcc3fb593036"
-          V_LOBBY = "/var/lib/pterodactyl/volumes/df7b528b-6e27-4f9a-86be-d9fc813b7a81"
-          r1 = subprocess.run(["sudo", "-n", "tail", "-n", "25", f"{V_PROXY}/logs/latest.log"], capture_output=True, text=True)
-          r2 = subprocess.run(["sudo", "-n", "tail", "-n", "35", f"{V_LOBBY}/logs/latest.log"], capture_output=True, text=True)
-          out = "=== VELOCITY ===\n" + r1.stdout.strip() + "\n\n=== LOBBY ===\n" + r2.stdout.strip()
+          lines_out = []
+          for name, cid in [("Lobby", "df7b528b-6e27-4f9a-86be-d9fc813b7a81"), ("Velocity", "f32ad6e8-551b-483d-bcca-fcc3fb593036")]:
+              r = subprocess.run(["sudo", "-n", "docker", "start", cid], capture_output=True, text=True, timeout=30)
+              lines_out.append(f"Start {name}: rc={r.returncode} {r.stderr.strip()}")
+
+          time.sleep(5)
+          ps = subprocess.run(["sudo", "-n", "docker", "ps", "--format", "{{.Names}} | {{.Status}}"], capture_output=True, text=True)
+          lines_out.append("\n=== DOCKER PS ===")
+          lines_out.append(ps.stdout.strip())
 
           payload = json.dumps({
-              "name": "join-timeout-diag",
+              "name": "start-lobby-velocity",
               "head_sha": os.environ["SHA"],
               "status": "completed",
               "conclusion": "success",
               "output": {
-                  "title": "Join Timeout Diagnostics",
-                  "summary": "```text\n" + out[:60000] + "\n```"
+                  "title": "Start Lobby & Velocity",
+                  "summary": "```text\n" + "\n".join(lines_out)[:60000] + "\n```"
               }
           }).encode("utf-8")
 
@@ -48,7 +52,7 @@ jobs:
                   "Authorization": f"Bearer {os.environ['GH_TOKEN']}",
                   "Accept": "application/vnd.github+json",
                   "Content-Type": "application/json",
-                  "User-Agent": "mcbot-diag"
+                  "User-Agent": "mcbot-starter"
               },
               method="POST"
           )

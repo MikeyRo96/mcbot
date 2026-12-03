@@ -1,4 +1,4 @@
-name: Restore Original Configs From Backup
+name: Apply Clean Velocity Config (try = ["lobby"] only)
 
 on:
   push:
@@ -11,18 +11,18 @@ permissions:
   contents: read
 
 jobs:
-  restore_all:
+  apply_final:
     runs-on: self-hosted
     timeout-minutes: 5
     steps:
-      - name: Restore original configs & Velocity plugins from backups
+      - name: Configure Velocity (try=["lobby"] only) and backends, then restart
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPO: ${{ github.repository }}
           SHA: ${{ github.sha }}
         run: |
           python3 - <<'PY'
-          import os, subprocess, json, urllib.request
+          import os, subprocess, json, re, time, urllib.request
 
           lines_out = []
           def log(*args):
@@ -34,35 +34,91 @@ jobs:
               r = subprocess.run(["sudo", "-n"] + cmd, capture_output=True, text=True, timeout=60)
               return r.returncode, r.stdout, r.stderr
 
-          vol_base = "/var/lib/pterodactyl/volumes"
-          bkp1 = "/var/lib/pterodactyl/backups/mcbot-config-20261203-164922"
-          bkp2 = "/var/lib/pterodactyl/backups/velocity-reset-20261203-172259"
+          def read_file(path):
+              rc, out, err = run_sudo(["cat", path])
+              if rc != 0:
+                  raise RuntimeError(f"Failed to read {path}: {err}")
+              return out
 
+          def write_file(path, content):
+              p = subprocess.run(["sudo", "-n", "tee", path], input=content, text=True, capture_output=True, timeout=20)
+              if p.returncode != 0:
+                  raise RuntimeError(f"Failed to write {path}: {p.stderr}")
+
+          vol_base = "/var/lib/pterodactyl/volumes"
           V_PROXY = f"{vol_base}/f32ad6e8-551b-483d-bcca-fcc3fb593036"
           V_LOBBY = f"{vol_base}/df7b528b-6e27-4f9a-86be-d9fc813b7a81"
           V_SURV  = f"{vol_base}/b0b4d978-4dbe-494d-be90-97913fcc3d78"
           V_ONEB  = f"{vol_base}/12962e8c-2b72-4100-85a4-eea0b44d5b70"
           V_BOX   = f"{vol_base}/5dd89bb1-9ce8-4be6-a3c4-30b4de7f23b3"
 
-          restores = [
-              (f"{bkp1}/0_velocity.toml", f"{V_PROXY}/velocity.toml"),
-              (f"{bkp1}/1_paper-global.yml", f"{V_LOBBY}/config/paper-global.yml"),
-              (f"{bkp1}/2_paper-global.yml", f"{V_SURV}/config/paper-global.yml"),
-              (f"{bkp1}/3_server.properties", f"{V_ONEB}/server.properties"),
-              (f"{bkp1}/4_paper-global.yml", f"{V_ONEB}/config/paper-global.yml"),
-              (f"{bkp1}/5_server.properties", f"{V_BOX}/server.properties"),
+          secret = read_file(f"{V_PROXY}/forwarding.secret").strip()
+
+          # Get current Docker IPs
+          backends = [
+              ("lobby", "df7b528b-6e27-4f9a-86be-d9fc813b7a81", 25566),
+              ("survival", "b0b4d978-4dbe-494d-be90-97913fcc3d78", 25567),
+              ("oneblock", "12962e8c-2b72-4100-85a4-eea0b44d5b70", 25569),
           ]
+          ips = {}
+          for name, cid, port in backends:
+              rc, out, _ = run_sudo(["docker", "inspect", "-f", "{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}", cid])
+              ips[name] = f"{out.strip()}:{port}"
+              log(f"{name} Docker IP: {ips[name]}")
 
-          for src, dst in restores:
-              rc, _, err = run_sudo(["cp", "-a", src, dst])
-              log(f"Restore {os.path.basename(dst)} -> {dst}: rc={rc} {err.strip()}")
+          # Update velocity.toml: modern forwarding, Docker IPs, try = ["lobby"] ONLY
+          vtoml = read_file(f"{V_PROXY}/velocity.toml")
+          vtoml = re.sub(r'^(\s*player-info-forwarding-mode\s*=\s*)"[^"]*"', r'\1"modern"', vtoml, flags=re.M)
+          for name, addr in ips.items():
+              vtoml = re.sub(rf'^(\s*{name}\s*=\s*)"[^"]*"', rf'\1"{addr}"', vtoml, flags=re.M)
+          if not re.search(r'^\s*boxpvp\s*=', vtoml, re.M):
+              vtoml = re.sub(r'^(\s*oneblock\s*=\s*"[^"]+"\s*\n)', r'\1\tboxpvp = "169.58.65.236:25572"\n', vtoml, flags=re.M)
+          vtoml = re.sub(r'^(\s*try\s*=\s*)\[[^\]]*\]', r'\1["lobby"]', vtoml, flags=re.M)
+          write_file(f"{V_PROXY}/velocity.toml", vtoml)
+          log('Updated velocity.toml: forwarding="modern", try=["lobby"]')
 
-          # Restore Velocity plugins
-          run_sudo(["rm", "-rf", f"{V_PROXY}/plugins"])
-          rc, _, err = run_sudo(["cp", "-a", f"{bkp2}/plugins", f"{V_PROXY}/plugins"])
-          run_sudo(["chown", "-R", "pterodactyl:pterodactyl", f"{V_PROXY}/plugins", f"{V_PROXY}/velocity.toml"])
-          log(f"Restore Velocity plugins: rc={rc} {err.strip()}")
+          # Update server.properties on OneBlock & BoxPvP
+          for name, vdir in [("OneBlock", V_ONEB), ("BoxPvP", V_BOX)]:
+              sp = read_file(f"{vdir}/server.properties")
+              sp = re.sub(r'^online-mode=true\s*$', 'online-mode=false', sp, flags=re.M)
+              write_file(f"{vdir}/server.properties", sp)
+              log(f"{name} server.properties: online-mode=false")
 
+          # Update spigot.yml (bungeecord: false) and config/paper-global.yml on Lobby, Survival, OneBlock
+          for name, vdir in [("Lobby", V_LOBBY), ("Survival", V_SURV), ("OneBlock", V_ONEB)]:
+              spig = read_file(f"{vdir}/spigot.yml")
+              spig = re.sub(r'^(\s*bungeecord:\s*)true\s*$', r'\1false', spig, flags=re.M)
+              write_file(f"{vdir}/spigot.yml", spig)
+
+              pg = read_file(f"{vdir}/config/paper-global.yml")
+              lines = pg.splitlines(keepends=True)
+              out_lines = []
+              in_proxies = False
+              in_velocity = False
+              for line in lines:
+                  if re.match(r'^proxies:\s*$', line):
+                      in_proxies = True
+                      in_velocity = False
+                  elif in_proxies and re.match(r'^\S', line):
+                      in_proxies = False
+                      in_velocity = False
+                  elif in_proxies and re.match(r'^  velocity:\s*$', line):
+                      in_velocity = True
+                  elif in_velocity and re.match(r'^  \S', line):
+                      in_velocity = False
+
+                  if in_velocity:
+                      if re.match(r'^    enabled:\s*', line):
+                          line = "    enabled: true\n"
+                      elif re.match(r'^    online-mode:\s*', line):
+                          line = "    online-mode: false\n"
+                      elif re.match(r'^    secret:\s*', line):
+                          line = f"    secret: '{secret}'\n"
+                  out_lines.append(line)
+              write_file(f"{vdir}/config/paper-global.yml", "".join(out_lines))
+              log(f"{name}: spigot bungeecord=false, paper-global velocity=true")
+
+          # Restart all 4
           for name, cid in [
               ("Lobby", "df7b528b-6e27-4f9a-86be-d9fc813b7a81"),
               ("Survival", "b0b4d978-4dbe-494d-be90-97913fcc3d78"),
@@ -73,12 +129,12 @@ jobs:
               log(f"Restart {name}: rc={rc} {err.strip()}")
 
           payload = json.dumps({
-              "name": "restore-original-configs",
+              "name": "velocity-lobby-only-apply",
               "head_sha": os.environ["SHA"],
               "status": "completed",
               "conclusion": "success",
               "output": {
-                  "title": "Restore Original Configs Report",
+                  "title": "Velocity Lobby-Only Apply Report",
                   "summary": "```text\n" + "\n".join(lines_out)[:60000] + "\n```"
               }
           }).encode("utf-8")
@@ -90,7 +146,7 @@ jobs:
                   "Authorization": f"Bearer {os.environ['GH_TOKEN']}",
                   "Accept": "application/vnd.github+json",
                   "Content-Type": "application/json",
-                  "User-Agent": "mcbot-restore"
+                  "User-Agent": "mcbot-apply"
               },
               method="POST"
           )

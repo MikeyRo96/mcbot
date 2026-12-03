@@ -1,4 +1,4 @@
-name: Translate OneBlock TAB, Scoreboard & Plugin Locales + Restart
+name: Inspect FancyHolograms Data Structure
 
 on:
   push:
@@ -11,70 +11,33 @@ permissions:
   contents: read
 
 jobs:
-  tr_ob_all:
+  inspect_fh:
     runs-on: self-hosted
     timeout-minutes: 5
     steps:
-      - name: Translate TAB header/footer/scoreboard & plugin locales on OneBlock, then restart
+      - name: List and read FancyHolograms/data on OneBlock
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPO: ${{ github.repository }}
           SHA: ${{ github.sha }}
         run: |
           python3 - <<'PY'
-          import os, subprocess, json, re, urllib.request
+          import os, subprocess, json, urllib.request
 
           V_ONEB = "/var/lib/pterodactyl/volumes/12962e8c-2b72-4100-85a4-eea0b44d5b70"
+          files = subprocess.run(["sudo", "-n", "find", f"{V_ONEB}/plugins/FancyHolograms/data", "-type", "f"], capture_output=True, text=True).stdout.strip()
+          sample = subprocess.run(["sudo", "-n", "bash", "-c", f"head -n 60 {V_ONEB}/plugins/FancyHolograms/data/*/*.yml {V_ONEB}/plugins/FancyHolograms/data/*.yml 2>/dev/null || true"], capture_output=True, text=True).stdout.strip()
 
-          TAB_REPL = [
-              ("Purchase Ranks & Crate Keys at:", "Cumpără Grade & Chei pe:"),
-              ("ᴘʟᴀʏᴇʀs:", "ᴊᴜᴄᴀ̆ᴛᴏʀɪ:"),
-              ("Players:", "Jucători:"),
-              ("Island Level", "Nivel Insulă"),
-              ("Island:", "Insulă:"),
-              ("Money:", "Bani:"),
-              ("Balance:", "Balanță:"),
-              ("Coins:", "Monede:"),
-              ("Kills:", "Ucideri:"),
-              ("Deaths:", "Decese:"),
-              ("Playtime:", "Timp Jucat:"),
-              ("Rank:", "Grad:"),
-              ("Online:", "Online:"),
-              ("Server:", "Server:"),
-          ]
-
-          tab_path = f"{V_ONEB}/plugins/TAB/config.yml"
-          raw = subprocess.run(["sudo", "-n", "cat", tab_path], capture_output=True, text=True).stdout
-          new = raw
-          for a, b in TAB_REPL:
-              new = new.replace(a, b)
-          if new != raw:
-              subprocess.run(["sudo", "-n", "tee", tab_path], input=new, text=True, capture_output=True, check=True)
-              subprocess.run(["sudo", "-n", "chown", "pterodactyl:pterodactyl", tab_path], check=True)
-
-          # Set locale to ro where supported
-          for cfg, pat, rep in [
-              (f"{V_ONEB}/plugins/Essentials/config.yml", r'^#?\s*locale:.*$', 'locale: ro'),
-              (f"{V_ONEB}/plugins/AuraSkills/config.yml", r'^locale:.*$', 'locale: ro'),
-              (f"{V_ONEB}/plugins/Jobs/generalConfig.yml", r'^locale-language:.*$', 'locale-language: ro'),
-          ]:
-              if os.path.exists(cfg):
-                  c_raw = subprocess.run(["sudo", "-n", "cat", cfg], capture_output=True, text=True).stdout
-                  c_new = re.sub(pat, rep, c_raw, flags=re.M)
-                  if c_new != c_raw:
-                      subprocess.run(["sudo", "-n", "tee", cfg], input=c_new, text=True, capture_output=True, check=True)
-                      subprocess.run(["sudo", "-n", "chown", "pterodactyl:pterodactyl", cfg], check=True)
-
-          subprocess.run(["sudo", "-n", "docker", "restart", "12962e8c-2b72-4100-85a4-eea0b44d5b70"], check=True)
+          out = "=== FILES ===\n" + files + "\n\n=== SAMPLE ===\n" + sample[:20000]
 
           payload = json.dumps({
-              "name": "ob-tab-locales",
+              "name": "fh-inspect",
               "head_sha": os.environ["SHA"],
               "status": "completed",
               "conclusion": "success",
               "output": {
-                  "title": "OneBlock TAB, Scoreboard & Locales Translated",
-                  "summary": "```text\nTranslated TAB header/footer/scoreboard, set ro locale in Essentials/AuraSkills/Jobs, and restarted OneBlock.\n```"
+                  "title": "FancyHolograms Data",
+                  "summary": "```text\n" + out[:60000] + "\n```"
               }
           }).encode("utf-8")
 
@@ -85,7 +48,7 @@ jobs:
                   "Authorization": f"Bearer {os.environ['GH_TOKEN']}",
                   "Accept": "application/vnd.github+json",
                   "Content-Type": "application/json",
-                  "User-Agent": "mcbot-ob-tab"
+                  "User-Agent": "mcbot-fh"
               },
               method="POST"
           )

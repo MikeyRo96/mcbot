@@ -1,4 +1,4 @@
-name: Translate "Start your adventure" in spawn-text.json & Restart OneBlock
+name: Set Clean Romanian Text in spawn-text.json & Restart OneBlock
 
 on:
   push:
@@ -11,18 +11,18 @@ permissions:
   contents: read
 
 jobs:
-  tr_start_adv:
+  set_spawn_text:
     runs-on: self-hosted
     timeout-minutes: 5
     steps:
-      - name: Translate spawn-text.json and restart OneBlock
+      - name: Set clean Romanian text in spawn-text.json and restart OneBlock
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPO: ${{ github.repository }}
           SHA: ${{ github.sha }}
         run: |
           python3 - <<'PY'
-          import os, subprocess, json, re, urllib.request
+          import os, subprocess, json, urllib.request
 
           CID = "12962e8c-2b72-4100-85a4-eea0b44d5b70"
           P = f"/var/lib/pterodactyl/volumes/{CID}/plugins/FancyHolograms/data/holograms/migrated/spawn-text.json"
@@ -31,41 +31,29 @@ jobs:
           raw = subprocess.run(["sudo", "-n", "cat", P], capture_output=True, text=True).stdout
           data = json.loads(raw)
 
-          REPL = [
-              ("Start your adventure", "Începe-ți aventura"),
-              ("by creating your island", "creându-ți insula"),
-              ("by your island", "pe insula ta"),
-              ("your island", "insula ta"),
-              ("with /ob", "cu /ob"),
-              ("with /is", "cu /is"),
-              ("with", "cu"),
-              ("for more info", "pentru mai multe informații"),
-              ("more info", "mai multe informații"),
-              ("commands", "comenzi"),
+          data[0]["text_data"]["text"] = [
+              "&fÎncepe-ți &baventura &fcreându-ți",
+              "&finsula ta cu &6/ob&f.",
+              "",
+              "&fContinuă să &csparți &fblocul principal",
+              "&fpentru a &eavansa &fși a deveni cel mai bun!",
+              "",
+              "&fCumpără &#%atomatrixcore_primary_branding_color%GRADE &fși &#%atomatrixcore_primary_branding_color%CHEI CUFERE",
+              "&fde pe &6store.viper-mc.xyz"
           ]
-
-          for item in data:
-              td = item.get("text_data", {})
-              if "text" in td and isinstance(td["text"], list):
-                  new_lines = []
-                  for l in td["text"]:
-                      for a, b in REPL:
-                          l = re.sub(re.escape(a), b, l, flags=re.IGNORECASE)
-                      new_lines.append(l)
-                  td["text"] = new_lines
 
           subprocess.run(["sudo", "-n", "tee", P], input=json.dumps(data, indent=2, ensure_ascii=False), text=True, capture_output=True, check=True)
           subprocess.run(["sudo", "-n", "chown", "pterodactyl:pterodactyl", P], check=True)
           subprocess.run(["sudo", "-n", "docker", "start", CID], check=True)
 
           payload = json.dumps({
-              "name": "spawn-text-tr2",
+              "name": "spawn-text-clean",
               "head_sha": os.environ["SHA"],
               "status": "completed",
               "conclusion": "success",
               "output": {
-                  "title": "spawn-text.json Translated & OneBlock Restarted",
-                  "summary": "```json\n" + json.dumps(data, indent=2, ensure_ascii=False)[:60000] + "\n```"
+                  "title": "spawn-text.json Set to Clean Romanian",
+                  "summary": "```text\nUpdated spawn-text.json to clean Romanian with store.viper-mc.xyz and restarted OneBlock.\n```"
               }
           }).encode("utf-8")
 
@@ -76,7 +64,7 @@ jobs:
                   "Authorization": f"Bearer {os.environ['GH_TOKEN']}",
                   "Accept": "application/vnd.github+json",
                   "Content-Type": "application/json",
-                  "User-Agent": "mcbot-st2"
+                  "User-Agent": "mcbot-st3"
               },
               method="POST"
           )

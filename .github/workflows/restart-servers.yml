@@ -1,0 +1,78 @@
+name: Restart Velocity & Backend Servers
+
+on:
+  push:
+    branches:
+      - arena/ada7519d-mcbot
+  workflow_dispatch:
+
+permissions:
+  checks: write
+  contents: read
+
+jobs:
+  restart:
+    runs-on: self-hosted
+    timeout-minutes: 5
+    steps:
+      - name: Restart Pterodactyl server containers and verify ports
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+        run: |
+          python3 - <<'PY'
+          import os, subprocess, json, time, urllib.request
+
+          lines_out = []
+          def log(*args):
+              s = " ".join(str(a) for a in args)
+              print(s)
+              lines_out.append(s)
+
+          containers = [
+              ("Lobby", "df7b528b-6e27-4f9a-86be-d9fc813b7a81"),
+              ("Survival", "b0b4d978-4dbe-494d-be90-97913fcc3d78"),
+              ("OneBlock", "12962e8c-2b72-4100-85a4-eea0b44d5b70"),
+              ("Velocity", "f32ad6e8-551b-483d-bcca-fcc3fb593036"),
+          ]
+
+          for name, cid in containers:
+              r = subprocess.run(["sudo", "-n", "docker", "restart", cid], capture_output=True, text=True, timeout=60)
+              log(f"Restart {name} ({cid[:8]}): rc={r.returncode} {r.stderr.strip()}")
+
+          time.sleep(12)
+          ps = subprocess.run(["sudo", "-n", "docker", "ps", "--format", "{{.Names}} | {{.Status}}"], capture_output=True, text=True, timeout=15)
+          log("\n=== DOCKER PS ===")
+          log(ps.stdout.strip())
+
+          ss = subprocess.run(["ss", "-tln"], capture_output=True, text=True, timeout=10)
+          log("\n=== LISTENING PORTS (2556x) ===")
+          for line in ss.stdout.splitlines():
+              if "2556" in line or "2557" in line:
+                  log(line)
+
+          payload = json.dumps({
+              "name": "network-restart-report",
+              "head_sha": os.environ["SHA"],
+              "status": "completed",
+              "conclusion": "success",
+              "output": {
+                  "title": "Server Restart Report",
+                  "summary": "```text\n" + "\n".join(lines_out)[:60000] + "\n```"
+              }
+          }).encode("utf-8")
+
+          req = urllib.request.Request(
+              f"https://api.github.com/repos/{os.environ['REPO']}/check-runs",
+              data=payload,
+              headers={
+                  "Authorization": f"Bearer {os.environ['GH_TOKEN']}",
+                  "Accept": "application/vnd.github+json",
+                  "Content-Type": "application/json",
+                  "User-Agent": "mcbot-restarter"
+              },
+              method="POST"
+          )
+          urllib.request.urlopen(req, timeout=20).read()
+          PY

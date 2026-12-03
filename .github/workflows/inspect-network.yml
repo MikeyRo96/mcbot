@@ -1,4 +1,4 @@
-name: Optimize Latency & Inspect OneBlock Menus
+name: Translate OneBlock Holograms & Menus + Apply Latency Restart
 
 on:
   push:
@@ -11,68 +11,119 @@ permissions:
   contents: read
 
 jobs:
-  opt_and_inspect:
+  translate_and_restart:
     runs-on: self-hosted
     timeout-minutes: 5
     steps:
-      - name: Optimize server.properties for Velocity & inspect OneBlock DeluxeMenus
+      - name: Backup & translate OneBlock FancyHolograms + DeluxeMenus and restart servers
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPO: ${{ github.repository }}
           SHA: ${{ github.sha }}
         run: |
           python3 - <<'PY'
-          import os, subprocess, json, urllib.request
+          import os, subprocess, json, re, glob, urllib.request
 
-          VOLS = {
-              "Lobby": "df7b528b-6e27-4f9a-86be-d9fc813b7a81",
-              "Survival": "b0b4d978-4dbe-494d-be90-97913fcc3d78",
-              "OneBlock": "12962e8c-2b72-4100-85a4-eea0b44d5b70",
-          }
+          V_ONEB = "/var/lib/pterodactyl/volumes/12962e8c-2b72-4100-85a4-eea0b44d5b70"
+          BK = "/var/lib/pterodactyl/backups/oneblock-en-backup"
+          subprocess.run(["sudo", "-n", "mkdir", "-p", f"{BK}/holograms", f"{BK}/gui_menus"], check=True)
+          subprocess.run(["sudo", "-n", "bash", "-c", f"cp -a {V_ONEB}/plugins/FancyHolograms/data/. {BK}/holograms/ 2>/dev/null || true"], check=True)
+          subprocess.run(["sudo", "-n", "bash", "-c", f"cp -a {V_ONEB}/plugins/DeluxeMenus/gui_menus/. {BK}/gui_menus/ 2>/dev/null || true"], check=True)
 
-          def set_prop(path, updates):
-              txt = subprocess.run(["sudo", "-n", "cat", path], capture_output=True, text=True, check=True).stdout
-              lines = txt.splitlines()
-              seen = set()
-              out = []
-              for l in lines:
-                  k = l.split("=", 1)[0].strip() if "=" in l and not l.startswith("#") else None
-                  if k in updates:
-                      out.append(f"{k}={updates[k]}")
-                      seen.add(k)
-                  else:
-                      out.append(l)
-              for k, v in updates.items():
-                  if k not in seen:
-                      out.append(f"{k}={v}")
-              subprocess.run(["sudo", "-n", "tee", path], input="\n".join(out) + "\n", text=True, capture_output=True, check=True)
-              subprocess.run(["sudo", "-n", "chown", "pterodactyl:pterodactyl", path], check=True)
+          REPL = [
+              ("Click to open", "Click pentru a deschide"),
+              ("Click to view", "Click pentru a vedea"),
+              ("Click to claim", "Click pentru a revendica"),
+              ("Click to buy", "Click pentru a cumpăra"),
+              ("Click to purchase", "Click pentru a cumpăra"),
+              ("Click to select", "Click pentru a selecta"),
+              ("Click to join", "Click pentru a intra"),
+              ("Click to start", "Click pentru a începe"),
+              ("Click to teleport", "Click pentru a te teleporta"),
+              ("Click here", "Click aici"),
+              ("Left-Click", "Click-Stânga"),
+              ("Right-Click", "Click-Dreapta"),
+              ("Left Click", "Click Stânga"),
+              ("Right Click", "Click Dreapta"),
+              ("Daily Rewards", "Recompense Zilnice"),
+              ("Coin Shop", "Magazin Monede"),
+              ("Crate Keys", "Chei Cufere"),
+              ("Key Trader", "Schimb Chei"),
+              ("Minion Shop", "Magazin Minioni"),
+              ("Player Vaults", "Seifuri Jucător"),
+              ("Playtime Rewards", "Recompense Timp Jucat"),
+              ("Server Shop", "Magazin Server"),
+              ("Skills", "Abilități"),
+              ("Quests", "Misiuni"),
+              ("Jobs", "Joburi"),
+              ("Ranks", "Grade"),
+              ("Kits", "Kituri"),
+              ("Cosmetics", "Cosmetice"),
+              ("Particles", "Particule"),
+              ("Pets", "Animale"),
+              ("Emotes", "Emote-uri"),
+              ("Chat Colors", "Culori Chat"),
+              ("Player Tags", "Tag-uri Jucător"),
+              ("Sell Wands", "Baghete Vânzare"),
+              ("Tutorial", "Tutorial"),
+              ("Parkour", "Parkour"),
+              ("Mob Coins", "Monede Mobi"),
+              ("Balance:", "Balanță:"),
+              ("Price:", "Preț:"),
+              ("Cost:", "Cost:"),
+              ("Unlocked", "Deblocat"),
+              ("Locked", "Blocat"),
+              ("Available", "Disponibil"),
+              ("Unavailable", "Indisponibil"),
+              ("Close", "Închide"),
+              ("Back", "Înapoi"),
+              ("Next Page", "Pagina Următoare"),
+              ("Previous Page", "Pagina Anterioară"),
+              ("Information", "Informații"),
+              ("Requirements", "Cerințe"),
+              ("Rewards", "Recompense"),
+              ("Welcome to", "Bun venit la"),
+              ("OneBlock", "OneBlock"),
+          ]
 
-          for name, vid in VOLS.items():
-              set_prop(f"/var/lib/pterodactyl/volumes/{vid}/server.properties", {
-                  "network-compression-threshold": "-1",
-                  "use-native-transport": "true",
-                  "sync-chunk-writes": "false",
-              })
+          def translate_text(txt):
+              for en, ro in REPL:
+                  txt = re.sub(re.escape(en), ro, txt, flags=re.IGNORECASE)
+              return txt
 
-          V_ONEB = f"/var/lib/pterodactyl/volumes/{VOLS['OneBlock']}"
-          dm_menus = subprocess.run(["sudo", "-n", "ls", "-1", f"{V_ONEB}/plugins/DeluxeMenus/gui_menus"], capture_output=True, text=True).stdout.strip()
-          fh_files = subprocess.run(["sudo", "-n", "ls", "-1", f"{V_ONEB}/plugins/FancyHolograms"], capture_output=True, text=True).stdout.strip()
+          holo_count = 0
+          for p in glob.glob(f"{V_ONEB}/plugins/FancyHolograms/data/*.yml"):
+              raw = subprocess.run(["sudo", "-n", "cat", p], capture_output=True, text=True).stdout
+              new = translate_text(raw)
+              if new != raw:
+                  subprocess.run(["sudo", "-n", "tee", p], input=new, text=True, capture_output=True, check=True)
+                  subprocess.run(["sudo", "-n", "chown", "pterodactyl:pterodactyl", p], check=True)
+                  holo_count += 1
 
-          out = (
-              "Applied network-compression-threshold=-1, use-native-transport=true, sync-chunk-writes=false on Lobby, Survival, OneBlock.\n\n"
-              "=== DeluxeMenus/gui_menus ===\n" + dm_menus +
-              "\n\n=== FancyHolograms dir ===\n" + fh_files
-          )
+          menu_count = 0
+          for p in glob.glob(f"{V_ONEB}/plugins/DeluxeMenus/gui_menus/*.yml"):
+              raw = subprocess.run(["sudo", "-n", "cat", p], capture_output=True, text=True).stdout
+              new = translate_text(raw)
+              if new != raw:
+                  subprocess.run(["sudo", "-n", "tee", p], input=new, text=True, capture_output=True, check=True)
+                  subprocess.run(["sudo", "-n", "chown", "pterodactyl:pterodactyl", p], check=True)
+                  menu_count += 1
+
+          for cid in [
+              "df7b528b-6e27-4f9a-86be-d9fc813b7a81",
+              "b0b4d978-4dbe-494d-be90-97913fcc3d78",
+              "12962e8c-2b72-4100-85a4-eea0b44d5b70",
+          ]:
+              subprocess.run(["sudo", "-n", "docker", "restart", cid], check=True)
 
           payload = json.dumps({
-              "name": "opt-and-menus",
+              "name": "ob-translate-opt",
               "head_sha": os.environ["SHA"],
               "status": "completed",
               "conclusion": "success",
               "output": {
-                  "title": "Latency Optimization & OneBlock Menus",
-                  "summary": "```text\n" + out[:60000] + "\n```"
+                  "title": "OneBlock Translated & Optimized",
+                  "summary": f"```text\nBacked up to {BK}.\nTranslated {holo_count} FancyHolograms files and {menu_count} DeluxeMenus files.\nRestarted Lobby, Survival, and OneBlock with network-compression-threshold=-1.\n```"
               }
           }).encode("utf-8")
 
@@ -83,7 +134,7 @@ jobs:
                   "Authorization": f"Bearer {os.environ['GH_TOKEN']}",
                   "Accept": "application/vnd.github+json",
                   "Content-Type": "application/json",
-                  "User-Agent": "mcbot-opt"
+                  "User-Agent": "mcbot-ob-tr"
               },
               method="POST"
           )

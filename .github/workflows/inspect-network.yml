@@ -1,4 +1,4 @@
-name: Check OneBlock & Velocity Logs
+name: Add viper to Whitelist on All Backends
 
 on:
   push:
@@ -11,11 +11,11 @@ permissions:
   contents: read
 
 jobs:
-  check_oneblock:
+  whitelist_viper:
     runs-on: self-hosted
     timeout-minutes: 5
     steps:
-      - name: Tail OneBlock and Velocity logs
+      - name: Find viper in usercache.json and add to whitelist.json on Lobby, Survival, OneBlock
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPO: ${{ github.repository }}
@@ -24,19 +24,63 @@ jobs:
           python3 - <<'PY'
           import os, subprocess, json, urllib.request
 
+          lines_out = []
           vol_base = "/var/lib/pterodactyl/volumes"
-          r1 = subprocess.run(["sudo", "-n", "tail", "-n", "15", f"{vol_base}/f32ad6e8-551b-483d-bcca-fcc3fb593036/logs/latest.log"], capture_output=True, text=True)
-          r2 = subprocess.run(["sudo", "-n", "tail", "-n", "20", f"{vol_base}/12962e8c-2b72-4100-85a4-eea0b44d5b70/logs/latest.log"], capture_output=True, text=True)
-          out = "=== VELOCITY ===\n" + r1.stdout.strip() + "\n\n=== ONEBLOCK ===\n" + r2.stdout.strip()
+          servers = [
+              ("Lobby", "df7b528b-6e27-4f9a-86be-d9fc813b7a81"),
+              ("Survival", "b0b4d978-4dbe-494d-be90-97913fcc3d78"),
+              ("OneBlock", "12962e8c-2b72-4100-85a4-eea0b44d5b70"),
+          ]
+
+          found_entries = []
+          for name, cid in servers:
+              uc_path = f"{vol_base}/{cid}/usercache.json"
+              r = subprocess.run(["sudo", "-n", "cat", uc_path], capture_output=True, text=True)
+              if r.returncode == 0 and r.stdout.strip():
+                  try:
+                      for e in json.loads(r.stdout):
+                          if "viper" in e.get("name", "").lower():
+                              found_entries.append({"uuid": e["uuid"], "name": e["name"]})
+                  except Exception:
+                      pass
+
+          # Deduplicate
+          seen = set()
+          unique_entries = []
+          for e in found_entries:
+              if e["uuid"] not in seen:
+                  seen.add(e["uuid"])
+                  unique_entries.append(e)
+
+          lines_out.append(f"Found in usercache: {unique_entries}")
+
+          if unique_entries:
+              for name, cid in servers:
+                  wl_path = f"{vol_base}/{cid}/whitelist.json"
+                  r = subprocess.run(["sudo", "-n", "cat", wl_path], capture_output=True, text=True)
+                  try:
+                      data = json.loads(r.stdout) if r.returncode == 0 and r.stdout.strip() else []
+                  except Exception:
+                      data = []
+                  existing = {e.get("uuid") for e in data}
+                  added = 0
+                  for e in unique_entries:
+                      if e["uuid"] not in existing:
+                          data.append(e)
+                          added += 1
+                  subprocess.run(["sudo", "-n", "tee", wl_path], input=json.dumps(data, indent=2), text=True, capture_output=True, check=True)
+                  subprocess.run(["sudo", "-n", "chown", "pterodactyl:pterodactyl", wl_path], check=True)
+                  subprocess.run(["sudo", "-n", "docker", "restart", cid], check=True)
+                  lines_out.append(f"{name}: added {added} & restarted")
 
           payload = json.dumps({
-              "name": "oneblock-live-log",
+              "name": "whitelist-viper",
               "head_sha": os.environ["SHA"],
               "status": "completed",
               "conclusion": "success",
               "output": {
-                  "title": "OneBlock & Velocity Live Logs",
-                  "summary": "```text\n" + out + "\n```"
+                  "title": "Whitelist viper",
+                  "summary": "```text\n" + "\n".join(lines_out) + "\n```"
               }
           }).encode("utf-8")
 
@@ -47,7 +91,7 @@ jobs:
                   "Authorization": f"Bearer {os.environ['GH_TOKEN']}",
                   "Accept": "application/vnd.github+json",
                   "Content-Type": "application/json",
-                  "User-Agent": "mcbot-ob-log"
+                  "User-Agent": "mcbot-wl-viper"
               },
               method="POST"
           )

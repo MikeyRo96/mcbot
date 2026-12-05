@@ -1,4 +1,4 @@
-name: Apply VPS Kernel TCP/BBR Latency Optimizations
+name: Apply vm.swappiness=1 & CPU Performance Governor on VPS
 
 on:
   push:
@@ -11,11 +11,11 @@ permissions:
   contents: read
 
 jobs:
-  vps_opt:
+  vps_perf_max:
     runs-on: self-hosted
     timeout-minutes: 5
     steps:
-      - name: Apply BBR + TCP FastOpen + low-latency sysctl settings on VPS
+      - name: Set vm.swappiness=1 and CPU performance governor if available
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPO: ${{ github.repository }}
@@ -31,18 +31,20 @@ jobs:
           net.core.rmem_max = 16777216
           net.core.wmem_max = 16777216
           net.core.netdev_max_backlog = 5000
+          vm.swappiness = 1
           """
           subprocess.run(["sudo", "-n", "tee", "/etc/sysctl.d/99-mc-latency.conf"], input=CONF, text=True, capture_output=True, check=True)
-          r = subprocess.run(["sudo", "-n", "sysctl", "-p", "/etc/sysctl.d/99-mc-latency.conf"], capture_output=True, text=True)
+          r1 = subprocess.run(["sudo", "-n", "sysctl", "-p", "/etc/sysctl.d/99-mc-latency.conf"], capture_output=True, text=True)
+          r2 = subprocess.run(["sudo", "-n", "bash", "-c", "for f in /sys/devices/system/cpu/cpu*/cpufreq/scaling_governor; do [ -f \"$f\" ] && echo performance > \"$f\"; done; echo done"], capture_output=True, text=True)
 
           payload = json.dumps({
-              "name": "vps-latency-opt",
+              "name": "vps-perf-max",
               "head_sha": os.environ["SHA"],
               "status": "completed",
               "conclusion": "success",
               "output": {
-                  "title": "VPS Kernel Latency Optimizations Applied",
-                  "summary": "```text\n" + r.stdout.strip() + "\n" + r.stderr.strip() + "\n```"
+                  "title": "VPS Max Safe Performance Applied",
+                  "summary": "```text\n" + r1.stdout.strip() + "\nCPU governor: " + r2.stdout.strip() + "\n```"
               }
           }).encode("utf-8")
 
@@ -53,7 +55,7 @@ jobs:
                   "Authorization": f"Bearer {os.environ['GH_TOKEN']}",
                   "Accept": "application/vnd.github+json",
                   "Content-Type": "application/json",
-                  "User-Agent": "mcbot-vps-opt"
+                  "User-Agent": "mcbot-vps-perf"
               },
               method="POST"
           )

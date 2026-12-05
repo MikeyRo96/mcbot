@@ -1,4 +1,4 @@
-name: Verify VPS Health, RAM, Disk & Docker Containers
+name: Verify Pterodactyl Wings Node & Docker Network
 
 on:
   push:
@@ -11,34 +11,35 @@ permissions:
   contents: read
 
 jobs:
-  vps_health:
+  verify_wings:
     runs-on: self-hosted
     timeout-minutes: 5
     steps:
-      - name: Check uptime, RAM, disk, and Docker container status
+      - name: Check Wings service status and /etc/pterodactyl/config.yml (redacted)
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPO: ${{ github.repository }}
           SHA: ${{ github.sha }}
         run: |
           python3 - <<'PY'
-          import os, subprocess, json, urllib.request
+          import os, subprocess, json, re, urllib.request
 
-          up = subprocess.run(["uptime"], capture_output=True, text=True).stdout.strip()
-          mem = subprocess.run(["free", "-h"], capture_output=True, text=True).stdout.strip()
-          disk = subprocess.run(["df", "-h", "/"], capture_output=True, text=True).stdout.strip()
-          dk = subprocess.run(["sudo", "-n", "docker", "ps", "--format", "{{.Names}} | {{.Status}}"], capture_output=True, text=True).stdout.strip()
+          wings_st = subprocess.run(["sudo", "-n", "systemctl", "is-active", "wings"], capture_output=True, text=True).stdout.strip()
+          cfg = subprocess.run(["sudo", "-n", "cat", "/etc/pterodactyl/config.yml"], capture_output=True, text=True).stdout
+          # Redact token/uuid secrets
+          cfg_red = re.sub(r'(token:\s*).*', r'\1<REDACTED>', cfg)
+          cfg_red = re.sub(r'(uuid:\s*).*', r'\1<REDACTED>', cfg_red)
 
-          out = f"=== UPTIME ===\n{up}\n\n=== RAM ===\n{mem}\n\n=== DISK ===\n{disk}\n\n=== CONTAINERS ===\n{dk}"
+          out = f"wings.service: {wings_st}\n\n=== /etc/pterodactyl/config.yml (redacted) ===\n{cfg_red[:6000]}"
 
           payload = json.dumps({
-              "name": "vps-health-check",
+              "name": "wings-check",
               "head_sha": os.environ["SHA"],
               "status": "completed",
               "conclusion": "success",
               "output": {
-                  "title": "VPS Health & Containers",
-                  "summary": "```text\n" + out[:60000] + "\n```"
+                  "title": "Pterodactyl Wings Node Check",
+                  "summary": "```yaml\n" + out[:60000] + "\n```"
               }
           }).encode("utf-8")
 
@@ -49,7 +50,7 @@ jobs:
                   "Authorization": f"Bearer {os.environ['GH_TOKEN']}",
                   "Accept": "application/vnd.github+json",
                   "Content-Type": "application/json",
-                  "User-Agent": "mcbot-vps-health"
+                  "User-Agent": "mcbot-wings"
               },
               method="POST"
           )

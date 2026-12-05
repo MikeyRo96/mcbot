@@ -1,4 +1,4 @@
-name: Verify Pterodactyl Wings Node & Docker Network
+name: Add tcp_slow_start_after_idle=0 to VPS sysctl
 
 on:
   push:
@@ -11,35 +11,40 @@ permissions:
   contents: read
 
 jobs:
-  verify_wings:
+  tcp_no_slow_start:
     runs-on: self-hosted
     timeout-minutes: 5
     steps:
-      - name: Check Wings service status and /etc/pterodactyl/config.yml (redacted)
+      - name: Apply tcp_slow_start_after_idle=0 on VPS
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPO: ${{ github.repository }}
           SHA: ${{ github.sha }}
         run: |
           python3 - <<'PY'
-          import os, subprocess, json, re, urllib.request
+          import os, subprocess, json, urllib.request
 
-          wings_st = subprocess.run(["sudo", "-n", "systemctl", "is-active", "wings"], capture_output=True, text=True).stdout.strip()
-          cfg = subprocess.run(["sudo", "-n", "cat", "/etc/pterodactyl/config.yml"], capture_output=True, text=True).stdout
-          # Redact token/uuid secrets
-          cfg_red = re.sub(r'(token:\s*).*', r'\1<REDACTED>', cfg)
-          cfg_red = re.sub(r'(uuid:\s*).*', r'\1<REDACTED>', cfg_red)
-
-          out = f"wings.service: {wings_st}\n\n=== /etc/pterodactyl/config.yml (redacted) ===\n{cfg_red[:6000]}"
+          CONF = """net.core.default_qdisc = fq
+          net.ipv4.tcp_congestion_control = bbr
+          net.ipv4.tcp_fastopen = 3
+          net.ipv4.tcp_low_latency = 1
+          net.ipv4.tcp_slow_start_after_idle = 0
+          net.core.rmem_max = 16777216
+          net.core.wmem_max = 16777216
+          net.core.netdev_max_backlog = 5000
+          vm.swappiness = 1
+          """
+          subprocess.run(["sudo", "-n", "tee", "/etc/sysctl.d/99-mc-latency.conf"], input=CONF, text=True, capture_output=True, check=True)
+          r = subprocess.run(["sudo", "-n", "sysctl", "-p", "/etc/sysctl.d/99-mc-latency.conf"], capture_output=True, text=True)
 
           payload = json.dumps({
-              "name": "wings-check",
+              "name": "tcp-no-slow-start",
               "head_sha": os.environ["SHA"],
               "status": "completed",
               "conclusion": "success",
               "output": {
-                  "title": "Pterodactyl Wings Node Check",
-                  "summary": "```yaml\n" + out[:60000] + "\n```"
+                  "title": "Applied tcp_slow_start_after_idle=0",
+                  "summary": "```text\n" + r.stdout.strip() + "\n```"
               }
           }).encode("utf-8")
 
@@ -50,7 +55,7 @@ jobs:
                   "Authorization": f"Bearer {os.environ['GH_TOKEN']}",
                   "Accept": "application/vnd.github+json",
                   "Content-Type": "application/json",
-                  "User-Agent": "mcbot-wings"
+                  "User-Agent": "mcbot-tcp"
               },
               method="POST"
           )

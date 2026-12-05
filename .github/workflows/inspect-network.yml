@@ -1,4 +1,4 @@
-name: Fix Essentials teleport-when-freed=back & Restart OneBlock
+name: Check All Errors & Warnings in OneBlock Log
 
 on:
   push:
@@ -11,37 +11,33 @@ permissions:
   contents: read
 
 jobs:
-  fix_ess_back:
+  check_ob_err_warn:
     runs-on: self-hosted
     timeout-minutes: 5
     steps:
-      - name: Fix teleport-when-freed=back in Essentials/config.yml and restart OneBlock
+      - name: Grep ERROR and WARN in OneBlock latest.log
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPO: ${{ github.repository }}
           SHA: ${{ github.sha }}
         run: |
           python3 - <<'PY'
-          import os, subprocess, json, re, urllib.request
+          import os, subprocess, json, urllib.request
 
-          CID = "12962e8c-2b72-4100-85a4-eea0b44d5b70"
-          ECFG = f"/var/lib/pterodactyl/volumes/{CID}/plugins/Essentials/config.yml"
-
-          raw = subprocess.run(["sudo", "-n", "cat", ECFG], capture_output=True, text=True).stdout
-          new = re.sub(r'^(\s*teleport-when-freed:\s*).*$', r'\1back', raw, flags=re.M)
-          subprocess.run(["sudo", "-n", "tee", ECFG], input=new, text=True, capture_output=True, check=True)
-          subprocess.run(["sudo", "-n", "chown", "pterodactyl:pterodactyl", ECFG], check=True)
-
-          subprocess.run(["sudo", "-n", "docker", "restart", CID], check=True)
+          LOG = "/var/lib/pterodactyl/volumes/12962e8c-2b72-4100-85a4-eea0b44d5b70/logs/latest.log"
+          out = subprocess.run(
+              ["sudo", "-n", "grep", "-n", "-E", "ERROR\\]:|WARN\\]:", LOG],
+              capture_output=True, text=True
+          ).stdout[:25000]
 
           payload = json.dumps({
-              "name": "ess-back-fix",
+              "name": "ob-err-warn",
               "head_sha": os.environ["SHA"],
               "status": "completed",
               "conclusion": "success",
               "output": {
-                  "title": "Essentials teleport-when-freed=back Fixed",
-                  "summary": "```text\nFixed teleport-when-freed: back in Essentials/config.yml and restarted OneBlock.\n```"
+                  "title": "OneBlock Errors & Warnings",
+                  "summary": "```text\n" + (out if out.strip() else "No ERROR/WARN lines found!") + "\n```"
               }
           }).encode("utf-8")
 
@@ -52,7 +48,7 @@ jobs:
                   "Authorization": f"Bearer {os.environ['GH_TOKEN']}",
                   "Accept": "application/vnd.github+json",
                   "Content-Type": "application/json",
-                  "User-Agent": "mcbot-ess-back"
+                  "User-Agent": "mcbot-err-warn"
               },
               method="POST"
           )

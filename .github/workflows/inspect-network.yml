@@ -1,4 +1,4 @@
-name: Fix Essentials & EssentialsSpawn on OneBlock
+name: Check Essentials & CoreProtect Errors in OneBlock Log
 
 on:
   push:
@@ -11,39 +11,33 @@ permissions:
   contents: read
 
 jobs:
-  fix_ess:
+  check_ess_cp:
     runs-on: self-hosted
     timeout-minutes: 5
     steps:
-      - name: Check Essentials error in OneBlock log, restore locale if needed, and restart OneBlock
+      - name: Grep Essentials and CoreProtect errors in OneBlock latest.log
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPO: ${{ github.repository }}
           SHA: ${{ github.sha }}
         run: |
           python3 - <<'PY'
-          import os, subprocess, json, re, urllib.request
+          import os, subprocess, json, urllib.request
 
-          CID = "12962e8c-2b72-4100-85a4-eea0b44d5b70"
-          ECFG = f"/var/lib/pterodactyl/volumes/{CID}/plugins/Essentials/config.yml"
-
-          # Restore locale: en in Essentials/config.yml if Essentials failed to load
-          raw = subprocess.run(["sudo", "-n", "cat", ECFG], capture_output=True, text=True).stdout
-          new = re.sub(r'^locale:\s*ro\s*$', 'locale: en', raw, flags=re.M)
-          if new != raw:
-              subprocess.run(["sudo", "-n", "tee", ECFG], input=new, text=True, capture_output=True, check=True)
-              subprocess.run(["sudo", "-n", "chown", "pterodactyl:pterodactyl", ECFG], check=True)
-
-          subprocess.run(["sudo", "-n", "docker", "restart", CID], check=True)
+          LOG = "/var/lib/pterodactyl/volumes/12962e8c-2b72-4100-85a4-eea0b44d5b70/logs/latest.log"
+          out = subprocess.run(
+              ["sudo", "-n", "grep", "-n", "-A", "8", "-E", "Essentials|CoreProtect", LOG],
+              capture_output=True, text=True
+          ).stdout[:20000]
 
           payload = json.dumps({
-              "name": "ess-fix",
+              "name": "ess-cp-log",
               "head_sha": os.environ["SHA"],
               "status": "completed",
               "conclusion": "success",
               "output": {
-                  "title": "EssentialsSpawn Fixed on OneBlock",
-                  "summary": "```text\nRestored Essentials locale: en and restarted OneBlock so Essentials + EssentialsSpawn enable cleanly.\n```"
+                  "title": "Essentials & CoreProtect Log",
+                  "summary": "```text\n" + out[:60000] + "\n```"
               }
           }).encode("utf-8")
 
@@ -54,7 +48,7 @@ jobs:
                   "Authorization": f"Bearer {os.environ['GH_TOKEN']}",
                   "Accept": "application/vnd.github+json",
                   "Content-Type": "application/json",
-                  "User-Agent": "mcbot-ess"
+                  "User-Agent": "mcbot-ess-cp"
               },
               method="POST"
           )

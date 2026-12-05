@@ -1,4 +1,4 @@
-name: Check Essentials & CoreProtect Errors in OneBlock Log
+name: Fix Essentials teleport-when-freed=back & Restart OneBlock
 
 on:
   push:
@@ -11,33 +11,37 @@ permissions:
   contents: read
 
 jobs:
-  check_ess_cp:
+  fix_ess_back:
     runs-on: self-hosted
     timeout-minutes: 5
     steps:
-      - name: Grep Essentials and CoreProtect errors in OneBlock latest.log
+      - name: Fix teleport-when-freed=back in Essentials/config.yml and restart OneBlock
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPO: ${{ github.repository }}
           SHA: ${{ github.sha }}
         run: |
           python3 - <<'PY'
-          import os, subprocess, json, urllib.request
+          import os, subprocess, json, re, urllib.request
 
-          LOG = "/var/lib/pterodactyl/volumes/12962e8c-2b72-4100-85a4-eea0b44d5b70/logs/latest.log"
-          out = subprocess.run(
-              ["sudo", "-n", "grep", "-n", "-A", "8", "-E", "Essentials|CoreProtect", LOG],
-              capture_output=True, text=True
-          ).stdout[:20000]
+          CID = "12962e8c-2b72-4100-85a4-eea0b44d5b70"
+          ECFG = f"/var/lib/pterodactyl/volumes/{CID}/plugins/Essentials/config.yml"
+
+          raw = subprocess.run(["sudo", "-n", "cat", ECFG], capture_output=True, text=True).stdout
+          new = re.sub(r'^(\s*teleport-when-freed:\s*).*$', r'\1back', raw, flags=re.M)
+          subprocess.run(["sudo", "-n", "tee", ECFG], input=new, text=True, capture_output=True, check=True)
+          subprocess.run(["sudo", "-n", "chown", "pterodactyl:pterodactyl", ECFG], check=True)
+
+          subprocess.run(["sudo", "-n", "docker", "restart", CID], check=True)
 
           payload = json.dumps({
-              "name": "ess-cp-log",
+              "name": "ess-back-fix",
               "head_sha": os.environ["SHA"],
               "status": "completed",
               "conclusion": "success",
               "output": {
-                  "title": "Essentials & CoreProtect Log",
-                  "summary": "```text\n" + out[:60000] + "\n```"
+                  "title": "Essentials teleport-when-freed=back Fixed",
+                  "summary": "```text\nFixed teleport-when-freed: back in Essentials/config.yml and restarted OneBlock.\n```"
               }
           }).encode("utf-8")
 
@@ -48,7 +52,7 @@ jobs:
                   "Authorization": f"Bearer {os.environ['GH_TOKEN']}",
                   "Accept": "application/vnd.github+json",
                   "Content-Type": "application/json",
-                  "User-Agent": "mcbot-ess-cp"
+                  "User-Agent": "mcbot-ess-back"
               },
               method="POST"
           )

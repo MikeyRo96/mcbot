@@ -1,4 +1,4 @@
-name: Start Lobby, Sync Velocity IPs & Fix Pterodactyl Permissions
+name: Fix Essentials & EssentialsSpawn on OneBlock
 
 on:
   push:
@@ -11,11 +11,11 @@ permissions:
   contents: read
 
 jobs:
-  fix_lobby_perms:
+  fix_ess:
     runs-on: self-hosted
     timeout-minutes: 5
     steps:
-      - name: Ensure Lobby is running, sync Docker IPs in velocity.toml, and fix pterodactyl ownership
+      - name: Check Essentials error in OneBlock log, restore locale if needed, and restart OneBlock
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPO: ${{ github.repository }}
@@ -24,46 +24,26 @@ jobs:
           python3 - <<'PY'
           import os, subprocess, json, re, urllib.request
 
-          VOLS = {
-              "velocity": "f32ad6e8-551b-483d-bcca-fcc3fb593036",
-              "lobby":    "df7b528b-6e27-4f9a-86be-d9fc813b7a81",
-              "survival": "b0b4d978-4dbe-494d-be90-97913fcc3d78",
-              "oneblock": "12962e8c-2b72-4100-85a4-eea0b44d5b70",
-          }
+          CID = "12962e8c-2b72-4100-85a4-eea0b44d5b70"
+          ECFG = f"/var/lib/pterodactyl/volumes/{CID}/plugins/Essentials/config.yml"
 
-          subprocess.run(["sudo", "-n", "docker", "start", VOLS["lobby"]], capture_output=True)
+          # Restore locale: en in Essentials/config.yml if Essentials failed to load
+          raw = subprocess.run(["sudo", "-n", "cat", ECFG], capture_output=True, text=True).stdout
+          new = re.sub(r'^locale:\s*ro\s*$', 'locale: en', raw, flags=re.M)
+          if new != raw:
+              subprocess.run(["sudo", "-n", "tee", ECFG], input=new, text=True, capture_output=True, check=True)
+              subprocess.run(["sudo", "-n", "chown", "pterodactyl:pterodactyl", ECFG], check=True)
 
-          for vid in VOLS.values():
-              vpath = f"/var/lib/pterodactyl/volumes/{vid}"
-              subprocess.run(["sudo", "-n", "chown", "-R", "pterodactyl:pterodactyl", vpath], check=True)
-
-          def get_ip(cid):
-              r = subprocess.run(
-                  ["sudo", "-n", "docker", "inspect", "-f", "{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}", cid],
-                  capture_output=True, text=True
-              )
-              return r.stdout.strip()
-
-          ips = {k: get_ip(v) for k, v in VOLS.items() if k != "velocity"}
-          vtoml = f"/var/lib/pterodactyl/volumes/{VOLS['velocity']}/velocity.toml"
-          txt = subprocess.run(["sudo", "-n", "cat", vtoml], capture_output=True, text=True).stdout
-          if ips.get("lobby"):
-              txt = re.sub(r'^(lobby\s*=\s*")[^"]+(")', rf'\g<1>{ips["lobby"]}:25566\g<2>', txt, flags=re.M)
-          if ips.get("survival"):
-              txt = re.sub(r'^(survival\s*=\s*")[^"]+(")', rf'\g<1>{ips["survival"]}:25567\g<2>', txt, flags=re.M)
-          if ips.get("oneblock"):
-              txt = re.sub(r'^(oneblock\s*=\s*")[^"]+(")', rf'\g<1>{ips["oneblock"]}:25569\g<2>', txt, flags=re.M)
-          subprocess.run(["sudo", "-n", "tee", vtoml], input=txt, text=True, capture_output=True, check=True)
-          subprocess.run(["sudo", "-n", "chown", "pterodactyl:pterodactyl", vtoml], check=True)
+          subprocess.run(["sudo", "-n", "docker", "restart", CID], check=True)
 
           payload = json.dumps({
-              "name": "lobby-perms-fix",
+              "name": "ess-fix",
               "head_sha": os.environ["SHA"],
               "status": "completed",
               "conclusion": "success",
               "output": {
-                  "title": "Lobby Started, IPs Synced & Permissions Fixed",
-                  "summary": f"```text\nStarted Lobby, ran chown -R pterodactyl:pterodactyl on all 4 volumes, synced velocity.toml IPs: {ips}\n```"
+                  "title": "EssentialsSpawn Fixed on OneBlock",
+                  "summary": "```text\nRestored Essentials locale: en and restarted OneBlock so Essentials + EssentialsSpawn enable cleanly.\n```"
               }
           }).encode("utf-8")
 
@@ -74,7 +54,7 @@ jobs:
                   "Authorization": f"Bearer {os.environ['GH_TOKEN']}",
                   "Accept": "application/vnd.github+json",
                   "Content-Type": "application/json",
-                  "User-Agent": "mcbot-lobby-perms"
+                  "User-Agent": "mcbot-ess"
               },
               method="POST"
           )

@@ -1,4 +1,4 @@
-name: Add tcp_slow_start_after_idle=0 to VPS sysctl
+name: Install Second GitHub Actions Runner (iZentric/horasio)
 
 on:
   push:
@@ -11,11 +11,11 @@ permissions:
   contents: read
 
 jobs:
-  tcp_no_slow_start:
+  install_runner_horasio:
     runs-on: self-hosted
     timeout-minutes: 5
     steps:
-      - name: Apply tcp_slow_start_after_idle=0 on VPS
+      - name: Install and start separate runner in /opt/actions-runner-horasio
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPO: ${{ github.repository }}
@@ -24,27 +24,31 @@ jobs:
           python3 - <<'PY'
           import os, subprocess, json, urllib.request
 
-          CONF = """net.core.default_qdisc = fq
-          net.ipv4.tcp_congestion_control = bbr
-          net.ipv4.tcp_fastopen = 3
-          net.ipv4.tcp_low_latency = 1
-          net.ipv4.tcp_slow_start_after_idle = 0
-          net.core.rmem_max = 16777216
-          net.core.wmem_max = 16777216
-          net.core.netdev_max_backlog = 5000
-          vm.swappiness = 1
+          script = """set -e
+          DEST=/opt/actions-runner-horasio
+          sudo -n mkdir -p "$DEST"
+          sudo -n chown -R "$(whoami):$(id -gn)" "$DEST"
+          cd "$DEST"
+          if [ ! -f actions-runner-linux-x64-2.338.2.tar.gz ]; then
+            curl -sSL -o actions-runner-linux-x64-2.338.2.tar.gz https://github.com/actions/runner/releases/download/v2.338.2/actions-runner-linux-x64-2.338.2.tar.gz
+          fi
+          tar xzf ./actions-runner-linux-x64-2.338.2.tar.gz
+          ./config.sh --unattended --url https://github.com/iZentric/horasio --token AXXR3BPGYFWCRSOI3F74Z5LLCUFOI --name vps-mc-horasio --replace
+          sudo -n ./svc.sh install
+          sudo -n ./svc.sh start
+          sudo -n ./svc.sh status
           """
-          subprocess.run(["sudo", "-n", "tee", "/etc/sysctl.d/99-mc-latency.conf"], input=CONF, text=True, capture_output=True, check=True)
-          r = subprocess.run(["sudo", "-n", "sysctl", "-p", "/etc/sysctl.d/99-mc-latency.conf"], capture_output=True, text=True)
+          r = subprocess.run(["bash", "-c", script], capture_output=True, text=True)
+          out = r.stdout + "\n" + r.stderr
 
           payload = json.dumps({
-              "name": "tcp-no-slow-start",
+              "name": "horasio-runner-install",
               "head_sha": os.environ["SHA"],
               "status": "completed",
-              "conclusion": "success",
+              "conclusion": "success" if r.returncode == 0 else "failure",
               "output": {
-                  "title": "Applied tcp_slow_start_after_idle=0",
-                  "summary": "```text\n" + r.stdout.strip() + "\n```"
+                  "title": "Second Runner (iZentric/horasio)",
+                  "summary": "```text\n" + out[:60000] + "\n```"
               }
           }).encode("utf-8")
 
@@ -55,7 +59,7 @@ jobs:
                   "Authorization": f"Bearer {os.environ['GH_TOKEN']}",
                   "Accept": "application/vnd.github+json",
                   "Content-Type": "application/json",
-                  "User-Agent": "mcbot-tcp"
+                  "User-Agent": "mcbot-runner2"
               },
               method="POST"
           )

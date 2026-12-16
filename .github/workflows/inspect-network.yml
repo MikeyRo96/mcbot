@@ -1,4 +1,4 @@
-name: Fix LibreLogin limbo0/lobby0 & Restart Velocity
+name: Check Velocity Latest Log After LibreLogin Fix
 
 on:
   push:
@@ -11,11 +11,11 @@ permissions:
   contents: read
 
 jobs:
-  fix_ll_exact:
+  check_vel_tail2:
     runs-on: self-hosted
     timeout-minutes: 5
     steps:
-      - name: Replace limbo0/limbo1/lobby0/lobby1 with lobby in LibreLogin config.yml and restart Velocity
+      - name: Tail Velocity latest.log
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPO: ${{ github.repository }}
@@ -24,26 +24,17 @@ jobs:
           python3 - <<'PY'
           import os, subprocess, json, urllib.request
 
-          CID = "f32ad6e8-551b-483d-bcca-fcc3fb593036"
-          CFG = f"/var/lib/pterodactyl/volumes/{CID}/plugins/librelogin/config.yml"
-
-          raw = subprocess.run(["sudo", "-n", "cat", CFG], capture_output=True, text=True).stdout
-          new = raw
-          for old in ["limbo0", "limbo1", "lobby0", "lobby1"]:
-              new = new.replace(old, "lobby")
-          subprocess.run(["sudo", "-n", "tee", CFG], input=new, text=True, capture_output=True, check=True)
-          subprocess.run(["sudo", "-n", "chown", "pterodactyl:pterodactyl", CFG], check=True)
-
-          subprocess.run(["sudo", "-n", "docker", "restart", CID], check=True)
+          LOG = "/var/lib/pterodactyl/volumes/f32ad6e8-551b-483d-bcca-fcc3fb593036/logs/latest.log"
+          out = subprocess.run(["sudo", "-n", "tail", "-n", "25", LOG], capture_output=True, text=True).stdout.strip()
 
           payload = json.dumps({
-              "name": "ll-exact-fix",
+              "name": "vel-tail-2",
               "head_sha": os.environ["SHA"],
               "status": "completed",
               "conclusion": "success",
               "output": {
-                  "title": "LibreLogin limbo0/lobby0 Replaced with lobby",
-                  "summary": "```text\nReplaced limbo0/limbo1/lobby0/lobby1 with lobby in LibreLogin config.yml and restarted Velocity.\n```"
+                  "title": "Velocity Latest Log",
+                  "summary": "```text\n" + out[:60000] + "\n```"
               }
           }).encode("utf-8")
 
@@ -54,7 +45,7 @@ jobs:
                   "Authorization": f"Bearer {os.environ['GH_TOKEN']}",
                   "Accept": "application/vnd.github+json",
                   "Content-Type": "application/json",
-                  "User-Agent": "mcbot-ll-exact"
+                  "User-Agent": "mcbot-vel-t2"
               },
               method="POST"
           )

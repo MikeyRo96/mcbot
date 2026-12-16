@@ -1,4 +1,4 @@
-name: Check Velocity & Lobby Logs for Connecting to World Timeout
+name: Audit OneBlock Menus for English
 
 on:
   push:
@@ -11,34 +11,47 @@ permissions:
   contents: read
 
 jobs:
-  diag_timeout:
+  audit_menus:
     runs-on: self-hosted
     timeout-minutes: 5
     steps:
-      - name: Tail Velocity and Lobby latest.log
+      - name: Audit OneBlock DeluxeMenus for English text
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPO: ${{ github.repository }}
           SHA: ${{ github.sha }}
         run: |
           python3 - <<'PY'
-          import os, subprocess, json, urllib.request
+          import os, subprocess, json, urllib.request, re
 
-          V_LOG = "/var/lib/pterodactyl/volumes/f32ad6e8-551b-483d-bcca-fcc3fb593036/logs/latest.log"
-          L_LOG = "/var/lib/pterodactyl/volumes/df7b528b-6e27-4f9a-86be-d9fc813b7a81/logs/latest.log"
+          OB = "/var/lib/pterodactyl/volumes/12962e8c-2b72-4100-85a4-eea0b44d5b70"
+          DM_DIR = f"{OB}/plugins/DeluxeMenus/gui_menus"
+          files = subprocess.run(["sudo", "-n", "find", DM_DIR, "-maxdepth", "1", "-name", "*.yml"], capture_output=True, text=True).stdout.splitlines()
 
-          v = subprocess.run(["sudo", "-n", "tail", "-n", "15", V_LOG], capture_output=True, text=True).stdout.strip()
-          l = subprocess.run(["sudo", "-n", "tail", "-n", "15", L_LOG], capture_output=True, text=True).stdout.strip()
+          eng_words = re.compile(r'\b(Click|Back|Close|Next|Previous|Page|Shop|Buy|Sell|Price|Balance|Coins|Rank|Ranks|Kit|Kits|Reward|Rewards|Daily|Weekly|Monthly|Level|Quest|Quests|Skill|Skills|Job|Jobs|Island|Teleport|Spawn|Warp|Home|Help|Info|Information|Rules|Discord|Store|Website|Vote|Confirm|Cancel|Locked|Unlocked|Available|Unavailable|Required|Cost|Free|Claim|Claimed|Open|Select|Choose|Menu|Settings|Profile|Stats|Statistics|Leaderboard|Top|Playtime|Online|Offline|Players|Members|Owner|Leader|Admin|Moderator|Helper|VIP|MVP)\b', re.I)
 
-          out = "=== VELOCITY ===\n" + v + "\n\n=== LOBBY ===\n" + l
+          report = []
+          for f in sorted(files):
+              raw = subprocess.run(["sudo", "-n", "cat", f], capture_output=True, text=True).stdout
+              hits = set()
+              for line in raw.splitlines():
+                  s = line.strip()
+                  if s.startswith("menu_title:") or s.startswith("display_name:") or s.startswith("- "):
+                      m = eng_words.findall(s)
+                      if m:
+                          hits.update(w.lower() for w in m)
+              if hits:
+                  report.append(f"{os.path.basename(f)}: {', '.join(sorted(hits)[:12])}")
+
+          out = f"DeluxeMenus files: {len(files)}\nFiles with English hits ({len(report)}):\n" + "\n".join(report)
 
           payload = json.dumps({
-              "name": "timeout-diag",
+              "name": "ob-menu-audit",
               "head_sha": os.environ["SHA"],
               "status": "completed",
               "conclusion": "success",
               "output": {
-                  "title": "Velocity & Lobby Timeout Diag",
+                  "title": "OneBlock DeluxeMenus English Audit",
                   "summary": "```text\n" + out[:60000] + "\n```"
               }
           }).encode("utf-8")
@@ -50,7 +63,7 @@ jobs:
                   "Authorization": f"Bearer {os.environ['GH_TOKEN']}",
                   "Accept": "application/vnd.github+json",
                   "Content-Type": "application/json",
-                  "User-Agent": "mcbot-tmo"
+                  "User-Agent": "mcbot-menu-audit"
               },
               method="POST"
           )

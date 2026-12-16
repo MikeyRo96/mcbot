@@ -1,4 +1,4 @@
-name: Confirm LibreLogin Enabled Cleanly in Velocity
+name: Check DeluxeMenus discord.yml
 
 on:
   push:
@@ -11,11 +11,11 @@ permissions:
   contents: read
 
 jobs:
-  confirm_ll:
+  check_dm_discord:
     runs-on: self-hosted
     timeout-minutes: 5
     steps:
-      - name: Check Velocity latest.log for LibreLogin and listening port
+      - name: Read first 30 lines of DeluxeMenus/gui_menus/discord.yml
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPO: ${{ github.repository }}
@@ -24,17 +24,17 @@ jobs:
           python3 - <<'PY'
           import os, subprocess, json, urllib.request
 
-          LOG = "/var/lib/pterodactyl/volumes/f32ad6e8-551b-483d-bcca-fcc3fb593036/logs/latest.log"
-          out = subprocess.run(["sudo", "-n", "grep", "-iE", "librelogin|listening on", LOG], capture_output=True, text=True).stdout[:10000]
+          P = "/var/lib/pterodactyl/volumes/12962e8c-2b72-4100-85a4-eea0b44d5b70/plugins/DeluxeMenus/gui_menus/discord.yml"
+          out = subprocess.run(["sudo", "-n", "head", "-n", "30", P], capture_output=True, text=True).stdout
 
           payload = json.dumps({
-              "name": "ll-confirm",
+              "name": "dm-discord-check",
               "head_sha": os.environ["SHA"],
               "status": "completed",
               "conclusion": "success",
               "output": {
-                  "title": "Velocity & LibreLogin Confirmed",
-                  "summary": "```text\n" + out.strip() + "\n```"
+                  "title": "DeluxeMenus discord.yml",
+                  "summary": "```yaml\n" + out[:60000] + "\n```"
               }
           }).encode("utf-8")
 
@@ -45,7 +45,7 @@ jobs:
                   "Authorization": f"Bearer {os.environ['GH_TOKEN']}",
                   "Accept": "application/vnd.github+json",
                   "Content-Type": "application/json",
-                  "User-Agent": "mcbot-ll-confirm"
+                  "User-Agent": "mcbot-dm-chk"
               },
               method="POST"
           )

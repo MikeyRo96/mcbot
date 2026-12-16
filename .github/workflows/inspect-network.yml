@@ -1,4 +1,4 @@
-name: Read LibreLogin limbo & lobby config
+name: List LibreLogin Directory
 
 on:
   push:
@@ -11,11 +11,11 @@ permissions:
   contents: read
 
 jobs:
-  read_ll_cfg:
+  ls_ll:
     runs-on: self-hosted
     timeout-minutes: 5
     steps:
-      - name: Grep limbo and lobby in LibreLogin config.yml
+      - name: List plugins/librelogin/
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPO: ${{ github.repository }}
@@ -24,17 +24,17 @@ jobs:
           python3 - <<'PY'
           import os, subprocess, json, urllib.request
 
-          CFG = "/var/lib/pterodactyl/volumes/f32ad6e8-551b-483d-bcca-fcc3fb593036/plugins/librelogin/config.yml"
-          out = subprocess.run(["sudo", "-n", "grep", "-n", "-C", "3", "-E", "limbo:|lobby:", CFG], capture_output=True, text=True).stdout
+          DIR = "/var/lib/pterodactyl/volumes/f32ad6e8-551b-483d-bcca-fcc3fb593036/plugins/librelogin"
+          out = subprocess.run(["sudo", "-n", "ls", "-la", DIR], capture_output=True, text=True).stdout
 
           payload = json.dumps({
-              "name": "ll-cfg-read",
+              "name": "ll-ls",
               "head_sha": os.environ["SHA"],
               "status": "completed",
               "conclusion": "success",
               "output": {
-                  "title": "LibreLogin Config",
-                  "summary": "```yaml\n" + out[:60000] + "\n```"
+                  "title": "LibreLogin Directory",
+                  "summary": "```text\n" + out[:60000] + "\n```"
               }
           }).encode("utf-8")
 
@@ -45,7 +45,7 @@ jobs:
                   "Authorization": f"Bearer {os.environ['GH_TOKEN']}",
                   "Accept": "application/vnd.github+json",
                   "Content-Type": "application/json",
-                  "User-Agent": "mcbot-ll-read"
+                  "User-Agent": "mcbot-ll-ls"
               },
               method="POST"
           )

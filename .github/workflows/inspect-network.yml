@@ -1,4 +1,4 @@
-name: Restart OneBlock to Apply ProAntiTab & DeluxeMenus
+name: Verify LibreLogin Status in Velocity Log
 
 on:
   push:
@@ -11,11 +11,11 @@ permissions:
   contents: read
 
 jobs:
-  restart_ob_now:
+  check_librelogin:
     runs-on: self-hosted
     timeout-minutes: 5
     steps:
-      - name: Restart OneBlock container
+      - name: Grep LibreLogin in Velocity latest.log
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPO: ${{ github.repository }}
@@ -24,16 +24,17 @@ jobs:
           python3 - <<'PY'
           import os, subprocess, json, urllib.request
 
-          subprocess.run(["sudo", "-n", "docker", "restart", "12962e8c-2b72-4100-85a4-eea0b44d5b70"], check=True)
+          LOG = "/var/lib/pterodactyl/volumes/f32ad6e8-551b-483d-bcca-fcc3fb593036/logs/latest.log"
+          out = subprocess.run(["sudo", "-n", "grep", "-iE", "librelogin|limbo", LOG], capture_output=True, text=True).stdout[:10000]
 
           payload = json.dumps({
-              "name": "ob-restart-pat",
+              "name": "librelogin-check",
               "head_sha": os.environ["SHA"],
               "status": "completed",
               "conclusion": "success",
               "output": {
-                  "title": "OneBlock Restarted",
-                  "summary": "```text\nRestarted OneBlock (12962e8c-2b72-4100-85a4-eea0b44d5b70) so ProAntiTab and DeluxeMenus load the updated configs.\n```"
+                  "title": "LibreLogin Status in Velocity",
+                  "summary": "```text\n" + (out.strip() or "No LibreLogin lines found in latest.log") + "\n```"
               }
           }).encode("utf-8")
 
@@ -44,7 +45,7 @@ jobs:
                   "Authorization": f"Bearer {os.environ['GH_TOKEN']}",
                   "Accept": "application/vnd.github+json",
                   "Content-Type": "application/json",
-                  "User-Agent": "mcbot-ob-rst"
+                  "User-Agent": "mcbot-ll"
               },
               method="POST"
           )

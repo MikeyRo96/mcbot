@@ -1,4 +1,4 @@
-name: Set LibreLogin limbo=[] & Start Velocity
+name: Disable Incompatible LibreLogin & Restart Velocity
 
 on:
   push:
@@ -11,37 +11,35 @@ permissions:
   contents: read
 
 jobs:
-  fix_ll_limbo_empty:
+  disable_ll_now:
     runs-on: self-hosted
     timeout-minutes: 5
     steps:
-      - name: Set limbo=[] in LibreLogin config.conf and start Velocity
+      - name: Move LibreLogin.jar to backup and restart Velocity
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPO: ${{ github.repository }}
           SHA: ${{ github.sha }}
         run: |
           python3 - <<'PY'
-          import os, subprocess, json, re, urllib.request
+          import os, subprocess, json, urllib.request
 
           CID = "f32ad6e8-551b-483d-bcca-fcc3fb593036"
-          CFG = f"/var/lib/pterodactyl/volumes/{CID}/plugins/librelogin/config.conf"
+          PDIR = f"/var/lib/pterodactyl/volumes/{CID}/plugins"
+          BK = "/var/lib/pterodactyl/backups/velocity-incompatible-auth"
 
-          raw = subprocess.run(["sudo", "-n", "cat", CFG], capture_output=True, text=True).stdout
-          new = re.sub(r'(limbo\s*=\s*)\[[^\]]*\]', r'\1[]', raw)
-          subprocess.run(["sudo", "-n", "tee", CFG], input=new, text=True, capture_output=True, check=True)
-          subprocess.run(["sudo", "-n", "chown", "pterodactyl:pterodactyl", CFG], check=True)
-
+          subprocess.run(["sudo", "-n", "mkdir", "-p", BK], check=True)
+          subprocess.run(["sudo", "-n", "mv", f"{PDIR}/LibreLogin.jar", f"{BK}/LibreLogin.jar"], capture_output=True)
           subprocess.run(["sudo", "-n", "docker", "restart", CID], check=True)
 
           payload = json.dumps({
-              "name": "ll-limbo-empty",
+              "name": "ll-disabled",
               "head_sha": os.environ["SHA"],
               "status": "completed",
               "conclusion": "success",
               "output": {
-                  "title": "LibreLogin limbo=[] Applied",
-                  "summary": "```text\nSet limbo=[] in LibreLogin config.conf and restarted Velocity.\n```"
+                  "title": "LibreLogin Disabled & Velocity Restarted",
+                  "summary": "```text\nMoved LibreLogin.jar to /var/lib/pterodactyl/backups/velocity-incompatible-auth/ and restarted Velocity.\n```"
               }
           }).encode("utf-8")
 
@@ -52,7 +50,7 @@ jobs:
                   "Authorization": f"Bearer {os.environ['GH_TOKEN']}",
                   "Accept": "application/vnd.github+json",
                   "Content-Type": "application/json",
-                  "User-Agent": "mcbot-ll-empty"
+                  "User-Agent": "mcbot-ll-off"
               },
               method="POST"
           )

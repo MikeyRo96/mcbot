@@ -1,4 +1,4 @@
-name: Check Velocity Latest Log for Join Error
+name: Configure LibreLogin to Use Lobby & Restart Velocity
 
 on:
   push:
@@ -11,30 +11,38 @@ permissions:
   contents: read
 
 jobs:
-  check_vel_join:
+  fix_ll_lobby:
     runs-on: self-hosted
     timeout-minutes: 5
     steps:
-      - name: Tail Velocity latest.log
+      - name: Set limbo=[lobby] and lobby=[lobby] in LibreLogin config.yml and restart Velocity
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPO: ${{ github.repository }}
           SHA: ${{ github.sha }}
         run: |
           python3 - <<'PY'
-          import os, subprocess, json, urllib.request
+          import os, subprocess, json, re, urllib.request
 
-          LOG = "/var/lib/pterodactyl/volumes/f32ad6e8-551b-483d-bcca-fcc3fb593036/logs/latest.log"
-          out = subprocess.run(["sudo", "-n", "tail", "-n", "25", LOG], capture_output=True, text=True).stdout.strip()
+          CID = "f32ad6e8-551b-483d-bcca-fcc3fb593036"
+          CFG = f"/var/lib/pterodactyl/volumes/{CID}/plugins/librelogin/config.yml"
+
+          raw = subprocess.run(["sudo", "-n", "cat", CFG], capture_output=True, text=True).stdout
+          new = re.sub(r'limbo:\s*\n(?:\s*-\s*.*\n)+', 'limbo:\n  - lobby\n', raw)
+          new = re.sub(r'lobby:\s*\n(?:\s*-\s*.*\n)+', 'lobby:\n  - lobby\n', new)
+          subprocess.run(["sudo", "-n", "tee", CFG], input=new, text=True, capture_output=True, check=True)
+          subprocess.run(["sudo", "-n", "chown", "pterodactyl:pterodactyl", CFG], check=True)
+
+          subprocess.run(["sudo", "-n", "docker", "restart", CID], check=True)
 
           payload = json.dumps({
-              "name": "vel-join-err",
+              "name": "ll-lobby-fix",
               "head_sha": os.environ["SHA"],
               "status": "completed",
               "conclusion": "success",
               "output": {
-                  "title": "Velocity Latest Log",
-                  "summary": "```text\n" + out[:60000] + "\n```"
+                  "title": "LibreLogin Configured to Use Lobby",
+                  "summary": "```text\nSet limbo: [lobby] and lobby: [lobby] in LibreLogin config.yml and restarted Velocity.\n```"
               }
           }).encode("utf-8")
 
@@ -45,7 +53,7 @@ jobs:
                   "Authorization": f"Bearer {os.environ['GH_TOKEN']}",
                   "Accept": "application/vnd.github+json",
                   "Content-Type": "application/json",
-                  "User-Agent": "mcbot-vel-join"
+                  "User-Agent": "mcbot-ll-lobby"
               },
               method="POST"
           )

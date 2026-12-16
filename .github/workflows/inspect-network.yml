@@ -1,4 +1,4 @@
-name: Disable Incompatible LibreLogin & Restart Velocity
+name: Remove Broken CTStaffControl-0.3.jar & Restart Velocity
 
 on:
   push:
@@ -11,11 +11,11 @@ permissions:
   contents: read
 
 jobs:
-  disable_ll_now:
+  fix_ctstaff:
     runs-on: self-hosted
     timeout-minutes: 5
     steps:
-      - name: Move LibreLogin.jar to backup and restart Velocity
+      - name: Move CTStaffControl-0.3.jar to backup and restart Velocity
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPO: ${{ github.repository }}
@@ -29,17 +29,17 @@ jobs:
           BK = "/var/lib/pterodactyl/backups/velocity-incompatible-auth"
 
           subprocess.run(["sudo", "-n", "mkdir", "-p", BK], check=True)
-          subprocess.run(["sudo", "-n", "mv", f"{PDIR}/LibreLogin.jar", f"{BK}/LibreLogin.jar"], capture_output=True)
+          subprocess.run(["sudo", "-n", "mv", f"{PDIR}/CTStaffControl-0.3.jar", f"{BK}/CTStaffControl-0.3.jar"], capture_output=True)
           subprocess.run(["sudo", "-n", "docker", "restart", CID], check=True)
 
           payload = json.dumps({
-              "name": "ll-disabled",
+              "name": "vel-ctstaff-fix",
               "head_sha": os.environ["SHA"],
               "status": "completed",
               "conclusion": "success",
               "output": {
-                  "title": "LibreLogin Disabled & Velocity Restarted",
-                  "summary": "```text\nMoved LibreLogin.jar to /var/lib/pterodactyl/backups/velocity-incompatible-auth/ and restarted Velocity.\n```"
+                  "title": "CTStaffControl Removed & Velocity Restarted",
+                  "summary": "```text\nMoved CTStaffControl-0.3.jar to backup and restarted Velocity.\n```"
               }
           }).encode("utf-8")
 
@@ -50,7 +50,7 @@ jobs:
                   "Authorization": f"Bearer {os.environ['GH_TOKEN']}",
                   "Accept": "application/vnd.github+json",
                   "Content-Type": "application/json",
-                  "User-Agent": "mcbot-ll-off"
+                  "User-Agent": "mcbot-ctstaff"
               },
               method="POST"
           )

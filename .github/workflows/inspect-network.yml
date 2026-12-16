@@ -1,4 +1,4 @@
-name: Unblock /ob in ProAntiTab on OneBlock
+name: Restart OneBlock to Apply ProAntiTab & DeluxeMenus
 
 on:
   push:
@@ -11,11 +11,11 @@ permissions:
   contents: read
 
 jobs:
-  unblock_ob:
+  restart_ob_now:
     runs-on: self-hosted
     timeout-minutes: 5
     steps:
-      - name: Check ProAntiTab/config.yml and add ob/oneblock/is/island if needed
+      - name: Restart OneBlock container
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPO: ${{ github.repository }}
@@ -24,34 +24,16 @@ jobs:
           python3 - <<'PY'
           import os, subprocess, json, urllib.request
 
-          P = "/var/lib/pterodactyl/volumes/12962e8c-2b72-4100-85a4-eea0b44d5b70/plugins/ProAntiTab/config.yml"
-          raw = subprocess.run(["sudo", "-n", "cat", P], capture_output=True, text=True).stdout
-
-          lines = raw.splitlines()
-          out = []
-          added = []
-          in_cmds = False
-          for l in lines:
-              out.append(l)
-              if l.strip() == "commands:" and not in_cmds:
-                  in_cmds = True
-                  for cmd in ["ob", "oneblock", "is", "island"]:
-                      if f"- {cmd}" not in raw:
-                          out.append(f"  - {cmd}")
-                          added.append(cmd)
-
-          if added:
-              subprocess.run(["sudo", "-n", "tee", P], input="\n".join(out) + "\n", text=True, capture_output=True, check=True)
-              subprocess.run(["sudo", "-n", "chown", "pterodactyl:pterodactyl", P], check=True)
+          subprocess.run(["sudo", "-n", "docker", "restart", "12962e8c-2b72-4100-85a4-eea0b44d5b70"], check=True)
 
           payload = json.dumps({
-              "name": "proantitab-ob",
+              "name": "ob-restart-pat",
               "head_sha": os.environ["SHA"],
               "status": "completed",
               "conclusion": "success",
               "output": {
-                  "title": "ProAntiTab /ob Unblocked",
-                  "summary": f"```text\nAdded {added} to ProAntiTab/config.yml. Run 'pat reload' in console.\n```"
+                  "title": "OneBlock Restarted",
+                  "summary": "```text\nRestarted OneBlock (12962e8c-2b72-4100-85a4-eea0b44d5b70) so ProAntiTab and DeluxeMenus load the updated configs.\n```"
               }
           }).encode("utf-8")
 
@@ -62,7 +44,7 @@ jobs:
                   "Authorization": f"Bearer {os.environ['GH_TOKEN']}",
                   "Accept": "application/vnd.github+json",
                   "Content-Type": "application/json",
-                  "User-Agent": "mcbot-pat"
+                  "User-Agent": "mcbot-ob-rst"
               },
               method="POST"
           )

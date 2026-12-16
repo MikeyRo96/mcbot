@@ -1,4 +1,4 @@
-name: Disable Titles in LibreLogin & Restart Velocity
+name: Read LibreLogin limbo & lobby config
 
 on:
   push:
@@ -11,37 +11,30 @@ permissions:
   contents: read
 
 jobs:
-  disable_ll_titles:
+  read_ll_cfg:
     runs-on: self-hosted
     timeout-minutes: 5
     steps:
-      - name: Set use-titles=false in LibreLogin config.yml and restart Velocity
+      - name: Grep limbo and lobby in LibreLogin config.yml
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPO: ${{ github.repository }}
           SHA: ${{ github.sha }}
         run: |
           python3 - <<'PY'
-          import os, subprocess, json, re, urllib.request
+          import os, subprocess, json, urllib.request
 
-          CID = "f32ad6e8-551b-483d-bcca-fcc3fb593036"
-          CFG = f"/var/lib/pterodactyl/volumes/{CID}/plugins/librelogin/config.yml"
-
-          raw = subprocess.run(["sudo", "-n", "cat", CFG], capture_output=True, text=True).stdout
-          new = re.sub(r'^(\s*use-titles:\s*)true\s*$', r'\1false', raw, flags=re.M)
-          subprocess.run(["sudo", "-n", "tee", CFG], input=new, text=True, capture_output=True, check=True)
-          subprocess.run(["sudo", "-n", "chown", "pterodactyl:pterodactyl", CFG], check=True)
-
-          subprocess.run(["sudo", "-n", "docker", "restart", CID], check=True)
+          CFG = "/var/lib/pterodactyl/volumes/f32ad6e8-551b-483d-bcca-fcc3fb593036/plugins/librelogin/config.yml"
+          out = subprocess.run(["sudo", "-n", "grep", "-n", "-C", "3", "-E", "limbo:|lobby:", CFG], capture_output=True, text=True).stdout
 
           payload = json.dumps({
-              "name": "ll-titles-fix",
+              "name": "ll-cfg-read",
               "head_sha": os.environ["SHA"],
               "status": "completed",
               "conclusion": "success",
               "output": {
-                  "title": "LibreLogin use-titles=false Applied",
-                  "summary": "```text\nSet use-titles: false in LibreLogin config.yml and restarted Velocity.\n```"
+                  "title": "LibreLogin Config",
+                  "summary": "```yaml\n" + out[:60000] + "\n```"
               }
           }).encode("utf-8")
 
@@ -52,7 +45,7 @@ jobs:
                   "Authorization": f"Bearer {os.environ['GH_TOKEN']}",
                   "Accept": "application/vnd.github+json",
                   "Content-Type": "application/json",
-                  "User-Agent": "mcbot-ll-titles"
+                  "User-Agent": "mcbot-ll-read"
               },
               method="POST"
           )

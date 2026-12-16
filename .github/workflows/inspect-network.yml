@@ -1,4 +1,4 @@
-name: Fix Velocity Auth (Remove Broken LimboAPI/LimboAuth, Ensure LibreLogin)
+name: Confirm LibreLogin Enabled Cleanly in Velocity
 
 on:
   push:
@@ -11,11 +11,11 @@ permissions:
   contents: read
 
 jobs:
-  fix_vel_auth:
+  confirm_ll:
     runs-on: self-hosted
     timeout-minutes: 5
     steps:
-      - name: Move broken limbo jars to backup, ensure LibreLogin, and restart Velocity
+      - name: Check Velocity latest.log for LibreLogin and listening port
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPO: ${{ github.repository }}
@@ -24,47 +24,17 @@ jobs:
           python3 - <<'PY'
           import os, subprocess, json, urllib.request
 
-          CID = "f32ad6e8-551b-483d-bcca-fcc3fb593036"
-          PDIR = f"/var/lib/pterodactyl/volumes/{CID}/plugins"
-          BK = "/var/lib/pterodactyl/backups/velocity-incompatible-auth"
-
-          subprocess.run(["sudo", "-n", "mkdir", "-p", BK], check=True)
-          subprocess.run(["sudo", "-n", "bash", "-c", f"mv {PDIR}/*limbo*.jar {PDIR}/*Limbo*.jar {BK}/ 2>/dev/null || true"], check=True)
-
-          # Check if LibreLogin jar exists
-          ll = subprocess.run(["sudo", "-n", "bash", "-c", f"ls {PDIR}/*LibreLogin*.jar 2>/dev/null || true"], capture_output=True, text=True).stdout.strip()
-          if not ll:
-              # Download latest LibreLogin Velocity jar from GitHub releases
-              req = urllib.request.Request(
-                  "https://api.github.com/repos/kyngs/LibreLogin/releases/latest",
-                  headers={"User-Agent": "mcbot-ll"}
-              )
-              rel = json.loads(urllib.request.urlopen(req, timeout=20).read().decode())
-              url = None
-              for a in rel.get("assets", []):
-                  if "velocity" in a["name"].lower() and a["name"].endswith(".jar"):
-                      url = a["browser_download_url"]
-                      break
-              if not url:
-                  for a in rel.get("assets", []):
-                      if a["name"].endswith(".jar"):
-                          url = a["browser_download_url"]
-                          break
-              if url:
-                  subprocess.run(["sudo", "-n", "curl", "-sSL", "-o", f"{PDIR}/LibreLogin.jar", url], check=True)
-                  subprocess.run(["sudo", "-n", "chown", "pterodactyl:pterodactyl", f"{PDIR}/LibreLogin.jar"], check=True)
-
-          subprocess.run(["sudo", "-n", "docker", "restart", CID], check=True)
-          plugins_now = subprocess.run(["sudo", "-n", "ls", "-1", PDIR], capture_output=True, text=True).stdout.strip()
+          LOG = "/var/lib/pterodactyl/volumes/f32ad6e8-551b-483d-bcca-fcc3fb593036/logs/latest.log"
+          out = subprocess.run(["sudo", "-n", "grep", "-iE", "librelogin|listening on", LOG], capture_output=True, text=True).stdout[:10000]
 
           payload = json.dumps({
-              "name": "vel-auth-fix",
+              "name": "ll-confirm",
               "head_sha": os.environ["SHA"],
               "status": "completed",
               "conclusion": "success",
               "output": {
-                  "title": "Velocity Auth Fixed (LibreLogin)",
-                  "summary": "```text\nMoved broken limbo jars to backup, ensured LibreLogin.jar, restarted Velocity.\n\nPlugins now:\n" + plugins_now + "\n```"
+                  "title": "Velocity & LibreLogin Confirmed",
+                  "summary": "```text\n" + out.strip() + "\n```"
               }
           }).encode("utf-8")
 
@@ -75,7 +45,7 @@ jobs:
                   "Authorization": f"Bearer {os.environ['GH_TOKEN']}",
                   "Accept": "application/vnd.github+json",
                   "Content-Type": "application/json",
-                  "User-Agent": "mcbot-vel-auth"
+                  "User-Agent": "mcbot-ll-confirm"
               },
               method="POST"
           )

@@ -1,4 +1,4 @@
-name: Audit OneBlock Menus for English
+name: Install AuthMe + AuthMeVelocity on Lobby & Velocity
 
 on:
   push:
@@ -11,48 +11,71 @@ permissions:
   contents: read
 
 jobs:
-  audit_menus:
+  install_authme:
     runs-on: self-hosted
     timeout-minutes: 5
     steps:
-      - name: Audit OneBlock DeluxeMenus for English text
+      - name: Download AuthMeReloaded & AuthMeVelocity and restart
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPO: ${{ github.repository }}
           SHA: ${{ github.sha }}
         run: |
           python3 - <<'PY'
-          import os, subprocess, json, urllib.request, re
+          import os, subprocess, json, urllib.request
 
-          OB = "/var/lib/pterodactyl/volumes/12962e8c-2b72-4100-85a4-eea0b44d5b70"
-          DM_DIR = f"{OB}/plugins/DeluxeMenus/gui_menus"
-          files = subprocess.run(["sudo", "-n", "find", DM_DIR, "-maxdepth", "1", "-name", "*.yml"], capture_output=True, text=True).stdout.splitlines()
+          VEL = "f32ad6e8-551b-483d-bcca-fcc3fb593036"
+          LOB = "df7b528b-6e27-4f9a-86be-d9fc813b7a81"
+          V_P = f"/var/lib/pterodactyl/volumes/{VEL}/plugins"
+          L_P = f"/var/lib/pterodactyl/volumes/{LOB}/plugins"
 
-          eng_words = re.compile(r'\b(Click|Back|Close|Next|Previous|Page|Shop|Buy|Sell|Price|Balance|Coins|Rank|Ranks|Kit|Kits|Reward|Rewards|Daily|Weekly|Monthly|Level|Quest|Quests|Skill|Skills|Job|Jobs|Island|Teleport|Spawn|Warp|Home|Help|Info|Information|Rules|Discord|Store|Website|Vote|Confirm|Cancel|Locked|Unlocked|Available|Unavailable|Required|Cost|Free|Claim|Claimed|Open|Select|Choose|Menu|Settings|Profile|Stats|Statistics|Leaderboard|Top|Playtime|Online|Offline|Players|Members|Owner|Leader|Admin|Moderator|Helper|VIP|MVP)\b', re.I)
+          def modrinth_latest(slug, loader):
+              url = f"https://api.modrinth.com/v2/project/{slug}/version"
+              req = urllib.request.Request(url, headers={"User-Agent": "mcbot-authme/1.0"})
+              data = json.loads(urllib.request.urlopen(req, timeout=20).read().decode("utf-8"))
+              for v in data:
+                  if loader in v.get("loaders", []):
+                      for f in v.get("files", []):
+                          if f.get("primary") or f["filename"].endswith(".jar"):
+                              return f["url"], f["filename"]
+              return None, None
 
-          report = []
-          for f in sorted(files):
-              raw = subprocess.run(["sudo", "-n", "cat", f], capture_output=True, text=True).stdout
-              hits = set()
-              for line in raw.splitlines():
-                  s = line.strip()
-                  if s.startswith("menu_title:") or s.startswith("display_name:") or s.startswith("- "):
-                      m = eng_words.findall(s)
-                      if m:
-                          hits.update(w.lower() for w in m)
-              if hits:
-                  report.append(f"{os.path.basename(f)}: {', '.join(sorted(hits)[:12])}")
+          results = []
+          # 1. AuthMeReloaded for Lobby (Paper)
+          u1, n1 = modrinth_latest("authmereloaded", "paper")
+          if not u1:
+              u1, n1 = modrinth_latest("authmereloaded", "spigot")
+          if u1:
+              tmp1 = f"/tmp/{n1}"
+              urllib.request.urlretrieve(u1, tmp1)
+              subprocess.run(["sudo", "-n", "mv", tmp1, f"{L_P}/{n1}"], check=True)
+              subprocess.run(["sudo", "-n", "chown", "pterodactyl:pterodactyl", f"{L_P}/{n1}"], check=True)
+              results.append(f"Lobby: {n1}")
+          else:
+              results.append("Lobby: AuthMeReloaded NOT FOUND on Modrinth")
 
-          out = f"DeluxeMenus files: {len(files)}\nFiles with English hits ({len(report)}):\n" + "\n".join(report)
+          # 2. AuthMeVelocity for Velocity
+          u2, n2 = modrinth_latest("authmevelocity", "velocity")
+          if u2:
+              tmp2 = f"/tmp/{n2}"
+              urllib.request.urlretrieve(u2, tmp2)
+              subprocess.run(["sudo", "-n", "mv", tmp2, f"{V_P}/{n2}"], check=True)
+              subprocess.run(["sudo", "-n", "chown", "pterodactyl:pterodactyl", f"{V_P}/{n2}"], check=True)
+              results.append(f"Velocity: {n2}")
+          else:
+              results.append("Velocity: AuthMeVelocity NOT FOUND on Modrinth")
+
+          subprocess.run(["sudo", "-n", "docker", "restart", LOB], check=True)
+          subprocess.run(["sudo", "-n", "docker", "restart", VEL], check=True)
 
           payload = json.dumps({
-              "name": "ob-menu-audit",
+              "name": "authme-install",
               "head_sha": os.environ["SHA"],
               "status": "completed",
               "conclusion": "success",
               "output": {
-                  "title": "OneBlock DeluxeMenus English Audit",
-                  "summary": "```text\n" + out[:60000] + "\n```"
+                  "title": "AuthMe + AuthMeVelocity Install",
+                  "summary": "```text\n" + "\n".join(results) + "\n```"
               }
           }).encode("utf-8")
 
@@ -63,7 +86,7 @@ jobs:
                   "Authorization": f"Bearer {os.environ['GH_TOKEN']}",
                   "Accept": "application/vnd.github+json",
                   "Content-Type": "application/json",
-                  "User-Agent": "mcbot-menu-audit"
+                  "User-Agent": "mcbot-authme"
               },
               method="POST"
           )

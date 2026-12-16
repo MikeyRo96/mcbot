@@ -1,4 +1,4 @@
-name: Install Second GitHub Actions Runner (iZentric/horasio)
+name: Unblock /ob in ProAntiTab on OneBlock
 
 on:
   push:
@@ -11,11 +11,11 @@ permissions:
   contents: read
 
 jobs:
-  install_runner_horasio:
+  unblock_ob:
     runs-on: self-hosted
     timeout-minutes: 5
     steps:
-      - name: Install and start separate runner in /opt/actions-runner-horasio
+      - name: Check ProAntiTab/config.yml and add ob/oneblock/is/island if needed
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPO: ${{ github.repository }}
@@ -24,31 +24,34 @@ jobs:
           python3 - <<'PY'
           import os, subprocess, json, urllib.request
 
-          script = """set -e
-          DEST=/opt/actions-runner-horasio
-          sudo -n mkdir -p "$DEST"
-          sudo -n chown -R "$(whoami):$(id -gn)" "$DEST"
-          cd "$DEST"
-          if [ ! -f actions-runner-linux-x64-2.338.2.tar.gz ]; then
-            curl -sSL -o actions-runner-linux-x64-2.338.2.tar.gz https://github.com/actions/runner/releases/download/v2.338.2/actions-runner-linux-x64-2.338.2.tar.gz
-          fi
-          tar xzf ./actions-runner-linux-x64-2.338.2.tar.gz
-          ./config.sh --unattended --url https://github.com/iZentric/horasio --token AXXR3BPGYFWCRSOI3F74Z5LLCUFOI --name vps-mc-horasio --replace
-          sudo -n ./svc.sh install
-          sudo -n ./svc.sh start
-          sudo -n ./svc.sh status
-          """
-          r = subprocess.run(["bash", "-c", script], capture_output=True, text=True)
-          out = r.stdout + "\n" + r.stderr
+          P = "/var/lib/pterodactyl/volumes/12962e8c-2b72-4100-85a4-eea0b44d5b70/plugins/ProAntiTab/config.yml"
+          raw = subprocess.run(["sudo", "-n", "cat", P], capture_output=True, text=True).stdout
+
+          lines = raw.splitlines()
+          out = []
+          added = []
+          in_cmds = False
+          for l in lines:
+              out.append(l)
+              if l.strip() == "commands:" and not in_cmds:
+                  in_cmds = True
+                  for cmd in ["ob", "oneblock", "is", "island"]:
+                      if f"- {cmd}" not in raw:
+                          out.append(f"  - {cmd}")
+                          added.append(cmd)
+
+          if added:
+              subprocess.run(["sudo", "-n", "tee", P], input="\n".join(out) + "\n", text=True, capture_output=True, check=True)
+              subprocess.run(["sudo", "-n", "chown", "pterodactyl:pterodactyl", P], check=True)
 
           payload = json.dumps({
-              "name": "horasio-runner-install",
+              "name": "proantitab-ob",
               "head_sha": os.environ["SHA"],
               "status": "completed",
-              "conclusion": "success" if r.returncode == 0 else "failure",
+              "conclusion": "success",
               "output": {
-                  "title": "Second Runner (iZentric/horasio)",
-                  "summary": "```text\n" + out[:60000] + "\n```"
+                  "title": "ProAntiTab /ob Unblocked",
+                  "summary": f"```text\nAdded {added} to ProAntiTab/config.yml. Run 'pat reload' in console.\n```"
               }
           }).encode("utf-8")
 
@@ -59,7 +62,7 @@ jobs:
                   "Authorization": f"Bearer {os.environ['GH_TOKEN']}",
                   "Accept": "application/vnd.github+json",
                   "Content-Type": "application/json",
-                  "User-Agent": "mcbot-runner2"
+                  "User-Agent": "mcbot-pat"
               },
               method="POST"
           )

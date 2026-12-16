@@ -1,4 +1,4 @@
-name: List LibreLogin Directory
+name: Fix LibreLogin config.conf (limbo/lobby + use-titles=false) & Restart Velocity
 
 on:
   push:
@@ -11,30 +11,40 @@ permissions:
   contents: read
 
 jobs:
-  ls_ll:
+  fix_ll_conf:
     runs-on: self-hosted
     timeout-minutes: 5
     steps:
-      - name: List plugins/librelogin/
+      - name: Update plugins/librelogin/config.conf and restart Velocity
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPO: ${{ github.repository }}
           SHA: ${{ github.sha }}
         run: |
           python3 - <<'PY'
-          import os, subprocess, json, urllib.request
+          import os, subprocess, json, re, urllib.request
 
-          DIR = "/var/lib/pterodactyl/volumes/f32ad6e8-551b-483d-bcca-fcc3fb593036/plugins/librelogin"
-          out = subprocess.run(["sudo", "-n", "ls", "-la", DIR], capture_output=True, text=True).stdout
+          CID = "f32ad6e8-551b-483d-bcca-fcc3fb593036"
+          CFG = f"/var/lib/pterodactyl/volumes/{CID}/plugins/librelogin/config.conf"
+
+          raw = subprocess.run(["sudo", "-n", "cat", CFG], capture_output=True, text=True).stdout
+          new = raw
+          for old in ["limbo0", "limbo1", "lobby0", "lobby1"]:
+              new = new.replace(old, "lobby")
+          new = re.sub(r'(use-titles\s*=\s*)true', r'\1false', new)
+          subprocess.run(["sudo", "-n", "tee", CFG], input=new, text=True, capture_output=True, check=True)
+          subprocess.run(["sudo", "-n", "chown", "pterodactyl:pterodactyl", CFG], check=True)
+
+          subprocess.run(["sudo", "-n", "docker", "restart", CID], check=True)
 
           payload = json.dumps({
-              "name": "ll-ls",
+              "name": "ll-conf-fix",
               "head_sha": os.environ["SHA"],
               "status": "completed",
               "conclusion": "success",
               "output": {
-                  "title": "LibreLogin Directory",
-                  "summary": "```text\n" + out[:60000] + "\n```"
+                  "title": "LibreLogin config.conf Fixed & Velocity Restarted",
+                  "summary": "```text\nUpdated plugins/librelogin/config.conf (limbo/lobby -> lobby, use-titles=false) and restarted Velocity.\n```"
               }
           }).encode("utf-8")
 
@@ -45,7 +55,7 @@ jobs:
                   "Authorization": f"Bearer {os.environ['GH_TOKEN']}",
                   "Accept": "application/vnd.github+json",
                   "Content-Type": "application/json",
-                  "User-Agent": "mcbot-ll-ls"
+                  "User-Agent": "mcbot-ll-conf"
               },
               method="POST"
           )

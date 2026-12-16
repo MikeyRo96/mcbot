@@ -1,4 +1,4 @@
-name: Translate Remaining OneBlock DeluxeMenus to Romanian
+name: Full Network, Logs & VPS Latency Audit
 
 on:
   push:
@@ -11,126 +11,55 @@ permissions:
   contents: read
 
 jobs:
-  translate_dm:
+  full_audit:
     runs-on: self-hosted
     timeout-minutes: 5
     steps:
-      - name: Translate remaining English phrases in OneBlock DeluxeMenus
+      - name: Check all 4 servers, logs, and VPS latency settings
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPO: ${{ github.repository }}
           SHA: ${{ github.sha }}
         run: |
           python3 - <<'PY'
-          import os, subprocess, json, urllib.request, re
+          import os, subprocess, json, urllib.request
 
-          OB = "/var/lib/pterodactyl/volumes/12962e8c-2b72-4100-85a4-eea0b44d5b70"
-          DM_DIR = f"{OB}/plugins/DeluxeMenus/gui_menus"
-          files = subprocess.run(["sudo", "-n", "find", DM_DIR, "-maxdepth", "1", "-name", "*.yml"], capture_output=True, text=True).stdout.splitlines()
+          servers = {
+              "Velocity": "f32ad6e8-551b-483d-bcca-fcc3fb593036",
+              "Lobby": "df7b528b-6e27-4f9a-86be-d9fc813b7a81",
+              "Survival": "b0b4d978-9d8a-4e2c-9b34-a1c2d3e4f506",
+              "OneBlock": "12962e8c-2b72-4100-85a4-eea0b44d5b70",
+          }
 
-          phrases = [
-              (r'\bClick to close\b', 'Click pentru a inchide'),
-              (r'\bClick to open\b', 'Click pentru a deschide'),
-              (r'\bClick to buy\b', 'Click pentru a cumpara'),
-              (r'\bClick to sell\b', 'Click pentru a vinde'),
-              (r'\bClick to claim\b', 'Click pentru a revendica'),
-              (r'\bClick to teleport\b', 'Click pentru teleportare'),
-              (r'\bClick to select\b', 'Click pentru a selecta'),
-              (r'\bClick to view\b', 'Click pentru a vedea'),
-              (r'\bClick here\b', 'Click aici'),
-              (r'\bLeft-Click\b', 'Click Stanga'),
-              (r'\bRight-Click\b', 'Click Dreapta'),
-              (r'\bNext Page\b', 'Pagina Urmatoare'),
-              (r'\bPrevious Page\b', 'Pagina Anterioara'),
-              (r'\bGo Back\b', 'Inapoi'),
-              (r'\bClose Menu\b', 'Inchide Meniul'),
-              (r'\bClose\b', 'Inchide'),
-              (r'\bBack\b', 'Inapoi'),
-              (r'\bCoin Shop\b', 'Magazin Monede'),
-              (r'\bCrate Keys\b', 'Chei Cufere'),
-              (r'\bChat Colors\b', 'Culori Chat'),
-              (r'\bPlayer Tags\b', 'Tag-uri Jucatori'),
-              (r'\bSell Wands\b', 'Baghete de Vanzare'),
-              (r'\bMinion Shop\b', 'Magazin Minioni'),
-              (r'\bKey Trader\b', 'Negustor Chei'),
-              (r'\bPlaytime Rewards\b', 'Recompense Timp Jucat'),
-              (r'\bPlaytime\b', 'Timp Jucat'),
-              (r'\bStatistics\b', 'Statistici'),
-              (r'\bStats\b', 'Statistici'),
-              (r'\bRewards\b', 'Recompense'),
-              (r'\bReward\b', 'Recompensa'),
-              (r'\bQuests\b', 'Misiuni'),
-              (r'\bQuest\b', 'Misiune'),
-              (r'\bRanks\b', 'Grade'),
-              (r'\bRank\b', 'Grad'),
-              (r'\bKits\b', 'Kit-uri'),
-              (r'\bKit\b', 'Kit'),
-              (r'\bJobs\b', 'Job-uri'),
-              (r'\bJob\b', 'Job'),
-              (r'\bCosmetics\b', 'Cosmetice'),
-              (r'\bParticles\b', 'Particule'),
-              (r'\bEmotes\b', 'Emote-uri'),
-              (r'\bPets\b', 'Animale'),
-              (r'\bPerks\b', 'Avantaje'),
-              (r'\bWarps\b', 'Warp-uri'),
-              (r'\bWarp\b', 'Warp'),
-              (r'\bShop\b', 'Magazin'),
-              (r'\bTutorial\b', 'Tutorial'),
-              (r'\bRules\b', 'Regulament'),
-              (r'\bInformation\b', 'Informatii'),
-              (r'\bInfo\b', 'Info'),
-              (r'\bAvailable\b', 'Disponibil'),
-              (r'\bUnavailable\b', 'Indisponibil'),
-              (r'\bUnlocked\b', 'Deblocat'),
-              (r'\bLocked\b', 'Blocat'),
-              (r'\bClaimed\b', 'Revendicat'),
-              (r'\bClaim\b', 'Revendica'),
-              (r'\bRequired\b', 'Necesar'),
-              (r'\bCost\b', 'Cost'),
-              (r'\bPrice\b', 'Pret'),
-              (r'\bBalance\b', 'Balanta'),
-              (r'\bCoins\b', 'Monede'),
-              (r'\bFree\b', 'Gratuit'),
-              (r'\bLevel\b', 'Nivel'),
-              (r'\bIsland\b', 'Insula'),
-              (r'\bPlayers\b', 'Jucatori'),
-              (r'\bMenu\b', 'Meniu'),
-              (r'\bBuy\b', 'Cumpara'),
-              (r'\bSell\b', 'Vinde'),
-              (r'\bSelect\b', 'Selecteaza'),
-              (r'\bOpen\b', 'Deschide'),
-          ]
+          lines = ["=== DOCKER CONTAINERS ==="]
+          ps = subprocess.run(["sudo", "-n", "docker", "ps", "--format", "{{.Names}} | {{.Status}}"], capture_output=True, text=True).stdout.strip()
+          lines.append(ps)
 
-          changed = 0
-          for f in sorted(files):
-              raw = subprocess.run(["sudo", "-n", "cat", f], capture_output=True, text=True).stdout
-              lines = raw.splitlines(keepends=True)
-              new_lines = []
-              file_changed = False
-              for line in lines:
-                  s = line.lstrip()
-                  if s.startswith("menu_title:") or s.startswith("display_name:") or s.startswith("- "):
-                      orig = line
-                      # Protect %placeholders% and [tags]
-                      for pat, rep in phrases:
-                          line = re.sub(pat, rep, line)
-                      if line != orig:
-                          file_changed = True
-                  new_lines.append(line)
-              if file_changed:
-                  subprocess.run(["sudo", "-n", "tee", f], input="".join(new_lines), text=True, capture_output=True, check=True)
-                  changed += 1
+          lines.append("\n=== VPS LATENCY ===")
+          for k in ["net.ipv4.tcp_congestion_control", "net.core.default_qdisc", "net.ipv4.tcp_fastopen", "net.ipv4.tcp_low_latency", "net.ipv4.tcp_slow_start_after_idle", "vm.swappiness"]:
+              v = subprocess.run(["sysctl", "-n", k], capture_output=True, text=True).stdout.strip()
+              lines.append(f"{k} = {v}")
+          gov = subprocess.run(["cat", "/sys/devices/system/cpu/cpu0/cpufreq/scaling_governor"], capture_output=True, text=True).stdout.strip()
+          lines.append(f"cpu_governor = {gov or 'N/A (VM)'}")
 
-          subprocess.run(["sudo", "-n", "chown", "-R", "pterodactyl:pterodactyl", DM_DIR], check=True)
+          lines.append("\n=== SERVER LOGS (ERRORs) ===")
+          for name, cid in servers.items():
+              log = f"/var/lib/pterodactyl/volumes/{cid}/logs/latest.log"
+              errs = subprocess.run(["sudo", "-n", "grep", "-E", "ERROR|FATAL", log], capture_output=True, text=True).stdout.splitlines()
+              lines.append(f"{name}: {len(errs)} ERROR/FATAL lines")
+              for e in errs[-3:]:
+                  lines.append(f"  {e[:180]}")
+
+          out = "\n".join(lines)
 
           payload = json.dumps({
-              "name": "ob-dm-ro",
+              "name": "full-net-audit",
               "head_sha": os.environ["SHA"],
               "status": "completed",
               "conclusion": "success",
               "output": {
-                  "title": "OneBlock DeluxeMenus Translated",
-                  "summary": f"```text\nUpdated {changed} / {len(files)} DeluxeMenus files on OneBlock.\n```"
+                  "title": "Full Network, Logs & VPS Audit",
+                  "summary": "```text\n" + out[:60000] + "\n```"
               }
           }).encode("utf-8")
 
@@ -141,7 +70,7 @@ jobs:
                   "Authorization": f"Bearer {os.environ['GH_TOKEN']}",
                   "Accept": "application/vnd.github+json",
                   "Content-Type": "application/json",
-                  "User-Agent": "mcbot-dm-ro"
+                  "User-Agent": "mcbot-full-audit"
               },
               method="POST"
           )

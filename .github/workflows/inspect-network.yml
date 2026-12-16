@@ -1,4 +1,4 @@
-name: Fix LibreLogin config.conf (limbo/lobby + use-titles=false) & Restart Velocity
+name: Set LibreLogin limbo=[] & Start Velocity
 
 on:
   push:
@@ -11,11 +11,11 @@ permissions:
   contents: read
 
 jobs:
-  fix_ll_conf:
+  fix_ll_limbo_empty:
     runs-on: self-hosted
     timeout-minutes: 5
     steps:
-      - name: Update plugins/librelogin/config.conf and restart Velocity
+      - name: Set limbo=[] in LibreLogin config.conf and start Velocity
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPO: ${{ github.repository }}
@@ -28,23 +28,20 @@ jobs:
           CFG = f"/var/lib/pterodactyl/volumes/{CID}/plugins/librelogin/config.conf"
 
           raw = subprocess.run(["sudo", "-n", "cat", CFG], capture_output=True, text=True).stdout
-          new = raw
-          for old in ["limbo0", "limbo1", "lobby0", "lobby1"]:
-              new = new.replace(old, "lobby")
-          new = re.sub(r'(use-titles\s*=\s*)true', r'\1false', new)
+          new = re.sub(r'(limbo\s*=\s*)\[[^\]]*\]', r'\1[]', raw)
           subprocess.run(["sudo", "-n", "tee", CFG], input=new, text=True, capture_output=True, check=True)
           subprocess.run(["sudo", "-n", "chown", "pterodactyl:pterodactyl", CFG], check=True)
 
           subprocess.run(["sudo", "-n", "docker", "restart", CID], check=True)
 
           payload = json.dumps({
-              "name": "ll-conf-fix",
+              "name": "ll-limbo-empty",
               "head_sha": os.environ["SHA"],
               "status": "completed",
               "conclusion": "success",
               "output": {
-                  "title": "LibreLogin config.conf Fixed & Velocity Restarted",
-                  "summary": "```text\nUpdated plugins/librelogin/config.conf (limbo/lobby -> lobby, use-titles=false) and restarted Velocity.\n```"
+                  "title": "LibreLogin limbo=[] Applied",
+                  "summary": "```text\nSet limbo=[] in LibreLogin config.conf and restarted Velocity.\n```"
               }
           }).encode("utf-8")
 
@@ -55,7 +52,7 @@ jobs:
                   "Authorization": f"Bearer {os.environ['GH_TOKEN']}",
                   "Accept": "application/vnd.github+json",
                   "Content-Type": "application/json",
-                  "User-Agent": "mcbot-ll-conf"
+                  "User-Agent": "mcbot-ll-empty"
               },
               method="POST"
           )

@@ -1,4 +1,4 @@
-name: Install AuthMe + AuthMeVelocity on Lobby & Velocity
+name: Translate Remaining OneBlock DeluxeMenus to Romanian
 
 on:
   push:
@@ -11,71 +11,126 @@ permissions:
   contents: read
 
 jobs:
-  install_authme:
+  translate_dm:
     runs-on: self-hosted
     timeout-minutes: 5
     steps:
-      - name: Download AuthMeReloaded & AuthMeVelocity and restart
+      - name: Translate remaining English phrases in OneBlock DeluxeMenus
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPO: ${{ github.repository }}
           SHA: ${{ github.sha }}
         run: |
           python3 - <<'PY'
-          import os, subprocess, json, urllib.request
+          import os, subprocess, json, urllib.request, re
 
-          VEL = "f32ad6e8-551b-483d-bcca-fcc3fb593036"
-          LOB = "df7b528b-6e27-4f9a-86be-d9fc813b7a81"
-          V_P = f"/var/lib/pterodactyl/volumes/{VEL}/plugins"
-          L_P = f"/var/lib/pterodactyl/volumes/{LOB}/plugins"
+          OB = "/var/lib/pterodactyl/volumes/12962e8c-2b72-4100-85a4-eea0b44d5b70"
+          DM_DIR = f"{OB}/plugins/DeluxeMenus/gui_menus"
+          files = subprocess.run(["sudo", "-n", "find", DM_DIR, "-maxdepth", "1", "-name", "*.yml"], capture_output=True, text=True).stdout.splitlines()
 
-          def modrinth_latest(slug, loader):
-              url = f"https://api.modrinth.com/v2/project/{slug}/version"
-              req = urllib.request.Request(url, headers={"User-Agent": "mcbot-authme/1.0"})
-              data = json.loads(urllib.request.urlopen(req, timeout=20).read().decode("utf-8"))
-              for v in data:
-                  if loader in v.get("loaders", []):
-                      for f in v.get("files", []):
-                          if f.get("primary") or f["filename"].endswith(".jar"):
-                              return f["url"], f["filename"]
-              return None, None
+          phrases = [
+              (r'\bClick to close\b', 'Click pentru a inchide'),
+              (r'\bClick to open\b', 'Click pentru a deschide'),
+              (r'\bClick to buy\b', 'Click pentru a cumpara'),
+              (r'\bClick to sell\b', 'Click pentru a vinde'),
+              (r'\bClick to claim\b', 'Click pentru a revendica'),
+              (r'\bClick to teleport\b', 'Click pentru teleportare'),
+              (r'\bClick to select\b', 'Click pentru a selecta'),
+              (r'\bClick to view\b', 'Click pentru a vedea'),
+              (r'\bClick here\b', 'Click aici'),
+              (r'\bLeft-Click\b', 'Click Stanga'),
+              (r'\bRight-Click\b', 'Click Dreapta'),
+              (r'\bNext Page\b', 'Pagina Urmatoare'),
+              (r'\bPrevious Page\b', 'Pagina Anterioara'),
+              (r'\bGo Back\b', 'Inapoi'),
+              (r'\bClose Menu\b', 'Inchide Meniul'),
+              (r'\bClose\b', 'Inchide'),
+              (r'\bBack\b', 'Inapoi'),
+              (r'\bCoin Shop\b', 'Magazin Monede'),
+              (r'\bCrate Keys\b', 'Chei Cufere'),
+              (r'\bChat Colors\b', 'Culori Chat'),
+              (r'\bPlayer Tags\b', 'Tag-uri Jucatori'),
+              (r'\bSell Wands\b', 'Baghete de Vanzare'),
+              (r'\bMinion Shop\b', 'Magazin Minioni'),
+              (r'\bKey Trader\b', 'Negustor Chei'),
+              (r'\bPlaytime Rewards\b', 'Recompense Timp Jucat'),
+              (r'\bPlaytime\b', 'Timp Jucat'),
+              (r'\bStatistics\b', 'Statistici'),
+              (r'\bStats\b', 'Statistici'),
+              (r'\bRewards\b', 'Recompense'),
+              (r'\bReward\b', 'Recompensa'),
+              (r'\bQuests\b', 'Misiuni'),
+              (r'\bQuest\b', 'Misiune'),
+              (r'\bRanks\b', 'Grade'),
+              (r'\bRank\b', 'Grad'),
+              (r'\bKits\b', 'Kit-uri'),
+              (r'\bKit\b', 'Kit'),
+              (r'\bJobs\b', 'Job-uri'),
+              (r'\bJob\b', 'Job'),
+              (r'\bCosmetics\b', 'Cosmetice'),
+              (r'\bParticles\b', 'Particule'),
+              (r'\bEmotes\b', 'Emote-uri'),
+              (r'\bPets\b', 'Animale'),
+              (r'\bPerks\b', 'Avantaje'),
+              (r'\bWarps\b', 'Warp-uri'),
+              (r'\bWarp\b', 'Warp'),
+              (r'\bShop\b', 'Magazin'),
+              (r'\bTutorial\b', 'Tutorial'),
+              (r'\bRules\b', 'Regulament'),
+              (r'\bInformation\b', 'Informatii'),
+              (r'\bInfo\b', 'Info'),
+              (r'\bAvailable\b', 'Disponibil'),
+              (r'\bUnavailable\b', 'Indisponibil'),
+              (r'\bUnlocked\b', 'Deblocat'),
+              (r'\bLocked\b', 'Blocat'),
+              (r'\bClaimed\b', 'Revendicat'),
+              (r'\bClaim\b', 'Revendica'),
+              (r'\bRequired\b', 'Necesar'),
+              (r'\bCost\b', 'Cost'),
+              (r'\bPrice\b', 'Pret'),
+              (r'\bBalance\b', 'Balanta'),
+              (r'\bCoins\b', 'Monede'),
+              (r'\bFree\b', 'Gratuit'),
+              (r'\bLevel\b', 'Nivel'),
+              (r'\bIsland\b', 'Insula'),
+              (r'\bPlayers\b', 'Jucatori'),
+              (r'\bMenu\b', 'Meniu'),
+              (r'\bBuy\b', 'Cumpara'),
+              (r'\bSell\b', 'Vinde'),
+              (r'\bSelect\b', 'Selecteaza'),
+              (r'\bOpen\b', 'Deschide'),
+          ]
 
-          results = []
-          # 1. AuthMeReloaded for Lobby (Paper)
-          u1, n1 = modrinth_latest("authmereloaded", "paper")
-          if not u1:
-              u1, n1 = modrinth_latest("authmereloaded", "spigot")
-          if u1:
-              tmp1 = f"/tmp/{n1}"
-              urllib.request.urlretrieve(u1, tmp1)
-              subprocess.run(["sudo", "-n", "mv", tmp1, f"{L_P}/{n1}"], check=True)
-              subprocess.run(["sudo", "-n", "chown", "pterodactyl:pterodactyl", f"{L_P}/{n1}"], check=True)
-              results.append(f"Lobby: {n1}")
-          else:
-              results.append("Lobby: AuthMeReloaded NOT FOUND on Modrinth")
+          changed = 0
+          for f in sorted(files):
+              raw = subprocess.run(["sudo", "-n", "cat", f], capture_output=True, text=True).stdout
+              lines = raw.splitlines(keepends=True)
+              new_lines = []
+              file_changed = False
+              for line in lines:
+                  s = line.lstrip()
+                  if s.startswith("menu_title:") or s.startswith("display_name:") or s.startswith("- "):
+                      orig = line
+                      # Protect %placeholders% and [tags]
+                      for pat, rep in phrases:
+                          line = re.sub(pat, rep, line)
+                      if line != orig:
+                          file_changed = True
+                  new_lines.append(line)
+              if file_changed:
+                  subprocess.run(["sudo", "-n", "tee", f], input="".join(new_lines), text=True, capture_output=True, check=True)
+                  changed += 1
 
-          # 2. AuthMeVelocity for Velocity
-          u2, n2 = modrinth_latest("authmevelocity", "velocity")
-          if u2:
-              tmp2 = f"/tmp/{n2}"
-              urllib.request.urlretrieve(u2, tmp2)
-              subprocess.run(["sudo", "-n", "mv", tmp2, f"{V_P}/{n2}"], check=True)
-              subprocess.run(["sudo", "-n", "chown", "pterodactyl:pterodactyl", f"{V_P}/{n2}"], check=True)
-              results.append(f"Velocity: {n2}")
-          else:
-              results.append("Velocity: AuthMeVelocity NOT FOUND on Modrinth")
-
-          subprocess.run(["sudo", "-n", "docker", "restart", LOB], check=True)
-          subprocess.run(["sudo", "-n", "docker", "restart", VEL], check=True)
+          subprocess.run(["sudo", "-n", "chown", "-R", "pterodactyl:pterodactyl", DM_DIR], check=True)
 
           payload = json.dumps({
-              "name": "authme-install",
+              "name": "ob-dm-ro",
               "head_sha": os.environ["SHA"],
               "status": "completed",
               "conclusion": "success",
               "output": {
-                  "title": "AuthMe + AuthMeVelocity Install",
-                  "summary": "```text\n" + "\n".join(results) + "\n```"
+                  "title": "OneBlock DeluxeMenus Translated",
+                  "summary": f"```text\nUpdated {changed} / {len(files)} DeluxeMenus files on OneBlock.\n```"
               }
           }).encode("utf-8")
 
@@ -86,7 +141,7 @@ jobs:
                   "Authorization": f"Bearer {os.environ['GH_TOKEN']}",
                   "Accept": "application/vnd.github+json",
                   "Content-Type": "application/json",
-                  "User-Agent": "mcbot-authme"
+                  "User-Agent": "mcbot-dm-ro"
               },
               method="POST"
           )

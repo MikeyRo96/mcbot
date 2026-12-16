@@ -1,4 +1,4 @@
-name: Check DeluxeMenus discord.yml
+name: Fix DeluxeMenus Action Tags/Placeholders & Translate Remaining Text
 
 on:
   push:
@@ -11,30 +11,54 @@ permissions:
   contents: read
 
 jobs:
-  check_dm_discord:
+  fix_dm_all:
     runs-on: self-hosted
     timeout-minutes: 5
     steps:
-      - name: Read first 30 lines of DeluxeMenus/gui_menus/discord.yml
+      - name: Fix [close] and %atomatrixcore_*% in DeluxeMenus and translate remaining English
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPO: ${{ github.repository }}
           SHA: ${{ github.sha }}
         run: |
           python3 - <<'PY'
-          import os, subprocess, json, urllib.request
+          import os, subprocess, json, re, urllib.request
 
-          P = "/var/lib/pterodactyl/volumes/12962e8c-2b72-4100-85a4-eea0b44d5b70/plugins/DeluxeMenus/gui_menus/discord.yml"
-          out = subprocess.run(["sudo", "-n", "head", "-n", "30", P], capture_output=True, text=True).stdout
+          CID = "12962e8c-2b72-4100-85a4-eea0b44d5b70"
+          DMDIR = f"/var/lib/pterodactyl/volumes/{CID}/plugins/DeluxeMenus/gui_menus"
+          files = subprocess.run(["sudo", "-n", "find", DMDIR, "-maxdepth", "1", "-name", "*.yml"], capture_output=True, text=True, check=True).stdout.splitlines()
+
+          REPL = [
+              ("%Viper-Mccore_", "%atomatrixcore_"),
+              ("%viper-mccore_", "%atomatrixcore_"),
+              ("[Închide]", "[close]"),
+              ("Join Server Discord", "Intră pe Discord"),
+              ("Join the Server Discord at:", "Intră pe Discord la:"),
+              ("Join the server at", "Intră pe server la"),
+              ("CLICK FOR LINK", "APASĂ PENTRU LINK"),
+          ]
+
+          changed = 0
+          for p in files:
+              raw = subprocess.run(["sudo", "-n", "cat", p], capture_output=True, text=True).stdout
+              new = raw
+              for a, b in REPL:
+                  new = new.replace(a, b)
+              if new != raw:
+                  subprocess.run(["sudo", "-n", "tee", p], input=new, text=True, capture_output=True, check=True)
+                  subprocess.run(["sudo", "-n", "chown", "pterodactyl:pterodactyl", p], check=True)
+                  changed += 1
+
+          subprocess.run(["sudo", "-n", "docker", "restart", CID], check=True)
 
           payload = json.dumps({
-              "name": "dm-discord-check",
+              "name": "dm-fix-all",
               "head_sha": os.environ["SHA"],
               "status": "completed",
               "conclusion": "success",
               "output": {
-                  "title": "DeluxeMenus discord.yml",
-                  "summary": "```yaml\n" + out[:60000] + "\n```"
+                  "title": "DeluxeMenus Fixed & Reloaded",
+                  "summary": f"```text\nFixed placeholders/%atomatrixcore_*% and [close] tags in {changed} DeluxeMenus files, translated remaining strings, and restarted OneBlock.\n```"
               }
           }).encode("utf-8")
 
@@ -45,7 +69,7 @@ jobs:
                   "Authorization": f"Bearer {os.environ['GH_TOKEN']}",
                   "Accept": "application/vnd.github+json",
                   "Content-Type": "application/json",
-                  "User-Agent": "mcbot-dm-chk"
+                  "User-Agent": "mcbot-dm-fix"
               },
               method="POST"
           )

@@ -1,4 +1,4 @@
-name: Final Network Health Check
+name: Check Velocity Latest Log for Join Error
 
 on:
   push:
@@ -11,11 +11,11 @@ permissions:
   contents: read
 
 jobs:
-  final_health:
+  check_vel_join:
     runs-on: self-hosted
     timeout-minutes: 5
     steps:
-      - name: Check all 4 containers are Up
+      - name: Tail Velocity latest.log
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPO: ${{ github.repository }}
@@ -24,16 +24,17 @@ jobs:
           python3 - <<'PY'
           import os, subprocess, json, urllib.request
 
-          dk = subprocess.run(["sudo", "-n", "docker", "ps", "--format", "{{.Names}} | {{.Status}}"], capture_output=True, text=True).stdout.strip()
+          LOG = "/var/lib/pterodactyl/volumes/f32ad6e8-551b-483d-bcca-fcc3fb593036/logs/latest.log"
+          out = subprocess.run(["sudo", "-n", "tail", "-n", "25", LOG], capture_output=True, text=True).stdout.strip()
 
           payload = json.dumps({
-              "name": "final-net-health",
+              "name": "vel-join-err",
               "head_sha": os.environ["SHA"],
               "status": "completed",
               "conclusion": "success",
               "output": {
-                  "title": "All 4 Containers Healthy",
-                  "summary": "```text\n" + dk + "\n```"
+                  "title": "Velocity Latest Log",
+                  "summary": "```text\n" + out[:60000] + "\n```"
               }
           }).encode("utf-8")
 
@@ -44,7 +45,7 @@ jobs:
                   "Authorization": f"Bearer {os.environ['GH_TOKEN']}",
                   "Accept": "application/vnd.github+json",
                   "Content-Type": "application/json",
-                  "User-Agent": "mcbot-final"
+                  "User-Agent": "mcbot-vel-join"
               },
               method="POST"
           )

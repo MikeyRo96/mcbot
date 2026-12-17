@@ -1,4 +1,4 @@
-name: Ping Public 169.58.65.236:25565
+name: Tail Velocity & Lobby for Instant Disconnect Reason
 
 on:
   push:
@@ -11,69 +11,35 @@ permissions:
   contents: read
 
 jobs:
-  ping_public:
+  diag_instant_dc:
     runs-on: self-hosted
     timeout-minutes: 5
     steps:
-      - name: Test MC SLP ping to 169.58.65.236:25565
+      - name: Tail Velocity and Lobby logs
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPO: ${{ github.repository }}
           SHA: ${{ github.sha }}
         run: |
           python3 - <<'PY'
-          import os, json, urllib.request, socket, struct, time
+          import os, subprocess, json, urllib.request
 
-          def varint(n):
-              out = bytearray()
-              while True:
-                  b = n & 0x7F
-                  n >>= 7
-                  if n: out.append(b | 0x80)
-                  else:
-                      out.append(b)
-                      break
-              return bytes(out)
+          V_LOG = "/var/lib/pterodactyl/volumes/f32ad6e8-551b-483d-bcca-fcc3fb593036/logs/latest.log"
+          L_LOG = "/var/lib/pterodactyl/volumes/df7b528b-6e27-4f9a-86be-d9fc813b7a81/logs/latest.log"
 
-          def read_varint(s):
-              num = 0
-              for i in range(5):
-                  b = s.recv(1)
-                  if not b: return 0
-                  val = b[0]
-                  num |= (val & 0x7F) << (7 * i)
-                  if not (val & 0x80): break
-              return num
+          v = subprocess.run(["sudo", "-n", "tail", "-n", "10", V_LOG], capture_output=True, text=True).stdout.strip()
+          l = subprocess.run(["sudo", "-n", "tail", "-n", "10", L_LOG], capture_output=True, text=True).stdout.strip()
 
-          host, port = "169.58.65.236", 25565
-          t0 = time.perf_counter()
-          s = socket.create_connection((host, port), timeout=5)
-          t_tcp = (time.perf_counter() - t0) * 1000
-          hb = host.encode()
-          data = varint(0) + varint(767) + varint(len(hb)) + hb + struct.pack(">H", port) + varint(1)
-          s.sendall(varint(len(data)) + data)
-          s.sendall(b"\x01\x00")
-          _ = read_varint(s)
-          _ = read_varint(s)
-          slen = read_varint(s)
-          buf = b""
-          while len(buf) < slen:
-              chunk = s.recv(slen - len(buf))
-              if not chunk: break
-              buf += chunk
-          s.close()
-          t_slp = (time.perf_counter() - t0) * 1000
-          info = json.loads(buf.decode("utf-8"))
-          summary = f"OK 169.58.65.236:25565 | TCP: {t_tcp:.2f} ms | MC SLP: {t_slp:.2f} ms | version: {info.get('version',{}).get('name')} | players: {info.get('players',{})}"
+          out = "=== VELOCITY ===\n" + v + "\n\n=== LOBBY ===\n" + l
 
           payload = json.dumps({
-              "name": "mc-public-ping",
+              "name": "instant-dc-diag",
               "head_sha": os.environ["SHA"],
               "status": "completed",
               "conclusion": "success",
               "output": {
-                  "title": "Public Velocity Ping OK",
-                  "summary": "```text\n" + summary + "\n```"
+                  "title": "Instant Disconnect Diag",
+                  "summary": "```text\n" + out[:60000] + "\n```"
               }
           }).encode("utf-8")
 
@@ -84,7 +50,7 @@ jobs:
                   "Authorization": f"Bearer {os.environ['GH_TOKEN']}",
                   "Accept": "application/vnd.github+json",
                   "Content-Type": "application/json",
-                  "User-Agent": "mcbot-pubping"
+                  "User-Agent": "mcbot-dc"
               },
               method="POST"
           )

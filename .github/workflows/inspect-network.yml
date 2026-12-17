@@ -1,4 +1,4 @@
-name: Fix Docker IPs in velocity.toml & Verify Live Ping
+name: Ping Public 169.58.65.236:25565
 
 on:
   push:
@@ -11,32 +11,69 @@ permissions:
   contents: read
 
 jobs:
-  fix_ips_and_ping:
+  ping_public:
     runs-on: self-hosted
     timeout-minutes: 5
     steps:
-      - name: Inspect Docker IPs & Ports
+      - name: Test MC SLP ping to 169.58.65.236:25565
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPO: ${{ github.repository }}
           SHA: ${{ github.sha }}
         run: |
           python3 - <<'PY'
-          import os, subprocess, json, urllib.request
+          import os, json, urllib.request, socket, struct, time
 
-          out = subprocess.run(
-              ["sudo", "-n", "docker", "ps", "-a", "--format", "{{.Names}} | {{.Status}} | {{.Ports}}"],
-              capture_output=True, text=True
-          ).stdout.strip()
+          def varint(n):
+              out = bytearray()
+              while True:
+                  b = n & 0x7F
+                  n >>= 7
+                  if n: out.append(b | 0x80)
+                  else:
+                      out.append(b)
+                      break
+              return bytes(out)
+
+          def read_varint(s):
+              num = 0
+              for i in range(5):
+                  b = s.recv(1)
+                  if not b: return 0
+                  val = b[0]
+                  num |= (val & 0x7F) << (7 * i)
+                  if not (val & 0x80): break
+              return num
+
+          host, port = "169.58.65.236", 25565
+          t0 = time.perf_counter()
+          s = socket.create_connection((host, port), timeout=5)
+          t_tcp = (time.perf_counter() - t0) * 1000
+          hb = host.encode()
+          data = varint(0) + varint(767) + varint(len(hb)) + hb + struct.pack(">H", port) + varint(1)
+          s.sendall(varint(len(data)) + data)
+          s.sendall(b"\x01\x00")
+          _ = read_varint(s)
+          _ = read_varint(s)
+          slen = read_varint(s)
+          buf = b""
+          while len(buf) < slen:
+              chunk = s.recv(slen - len(buf))
+              if not chunk: break
+              buf += chunk
+          s.close()
+          t_slp = (time.perf_counter() - t0) * 1000
+          info = json.loads(buf.decode("utf-8"))
+          summary = f"OK 169.58.65.236:25565 | TCP: {t_tcp:.2f} ms | MC SLP: {t_slp:.2f} ms | version: {info.get('version',{}).get('name')} | players: {info.get('players',{})}"
 
           payload = json.dumps({
-              "name": "docker-ports-check",
+              "name": "mc-public-ping",
               "head_sha": os.environ["SHA"],
               "status": "completed",
               "conclusion": "success",
               "output": {
-                  "title": "Docker Containers & Ports",
-                  "summary": "```text\n" + out + "\n```"
+                  "title": "Public Velocity Ping OK",
+                  "summary": "```text\n" + summary + "\n```"
               }
           }).encode("utf-8")
 
@@ -47,7 +84,7 @@ jobs:
                   "Authorization": f"Bearer {os.environ['GH_TOKEN']}",
                   "Accept": "application/vnd.github+json",
                   "Content-Type": "application/json",
-                  "User-Agent": "mcbot-dports"
+                  "User-Agent": "mcbot-pubping"
               },
               method="POST"
           )

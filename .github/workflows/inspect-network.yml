@@ -1,4 +1,4 @@
-name: Check Velocity Latest Log for Last Join
+name: Use Host-Mapped Ports in velocity.toml & Restart Velocity
 
 on:
   push:
@@ -11,30 +11,39 @@ permissions:
   contents: read
 
 jobs:
-  vel_last_join:
+  fix_vel_ports:
     runs-on: self-hosted
     timeout-minutes: 5
     steps:
-      - name: Tail Velocity latest.log
+      - name: Set host-mapped IPs/ports in velocity.toml and restart Velocity
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPO: ${{ github.repository }}
           SHA: ${{ github.sha }}
         run: |
           python3 - <<'PY'
-          import os, subprocess, json, urllib.request
+          import os, subprocess, json, urllib.request, re
 
-          V_LOG = "/var/lib/pterodactyl/volumes/f32ad6e8-551b-483d-bcca-fcc3fb593036/logs/latest.log"
-          v = subprocess.run(["sudo", "-n", "tail", "-n", "20", V_LOG], capture_output=True, text=True).stdout.strip()
+          VEL = "f32ad6e8-551b-483d-bcca-fcc3fb593036"
+          VTOML = f"/var/lib/pterodactyl/volumes/{VEL}/velocity.toml"
+
+          raw = subprocess.run(["sudo", "-n", "cat", VTOML], capture_output=True, text=True).stdout
+          raw = re.sub(r'^(lobby\s*=\s*)"[^"]+"', r'\1"172.18.0.1:25566"', raw, flags=re.M)
+          raw = re.sub(r'^(survival\s*=\s*)"[^"]+"', r'\1"172.18.0.1:25567"', raw, flags=re.M)
+          raw = re.sub(r'^(oneblock\s*=\s*)"[^"]+"', r'\1"169.58.65.236:25569"', raw, flags=re.M)
+
+          subprocess.run(["sudo", "-n", "tee", VTOML], input=raw, text=True, capture_output=True, check=True)
+          subprocess.run(["sudo", "-n", "chown", "pterodactyl:pterodactyl", VTOML], check=True)
+          subprocess.run(["sudo", "-n", "docker", "restart", VEL], check=True)
 
           payload = json.dumps({
-              "name": "vel-last-join",
+              "name": "vel-host-ports",
               "head_sha": os.environ["SHA"],
               "status": "completed",
               "conclusion": "success",
               "output": {
-                  "title": "Velocity Last Join Log",
-                  "summary": "```text\n" + v[:60000] + "\n```"
+                  "title": "Velocity Host-Mapped Ports Applied",
+                  "summary": "```text\nlobby = 172.18.0.1:25566\nsurvival = 172.18.0.1:25567\noneblock = 169.58.65.236:25569\nRestarted Velocity.\n```"
               }
           }).encode("utf-8")
 
@@ -45,7 +54,7 @@ jobs:
                   "Authorization": f"Bearer {os.environ['GH_TOKEN']}",
                   "Accept": "application/vnd.github+json",
                   "Content-Type": "application/json",
-                  "User-Agent": "mcbot-vlj"
+                  "User-Agent": "mcbot-hports"
               },
               method="POST"
           )

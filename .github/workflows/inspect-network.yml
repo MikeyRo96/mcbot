@@ -1,4 +1,4 @@
-name: Check WARN Counts Across All 4 Servers
+name: Disable Sonar on Velocity to Fix Timed Out
 
 on:
   push:
@@ -11,11 +11,11 @@ permissions:
   contents: read
 
 jobs:
-  warn_audit:
+  disable_sonar:
     runs-on: self-hosted
     timeout-minutes: 5
     steps:
-      - name: Check WARN lines in all 4 server logs
+      - name: Move Sonar jar to backup and restart Velocity
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPO: ${{ github.repository }}
@@ -24,31 +24,27 @@ jobs:
           python3 - <<'PY'
           import os, subprocess, json, urllib.request
 
-          servers = {
-              "Velocity": "f32ad6e8-551b-483d-bcca-fcc3fb593036",
-              "Lobby": "df7b528b-6e27-4f9a-86be-d9fc813b7a81",
-              "Survival": "b0b4d978-9d8a-4e2c-9b34-a1c2d3e4f506",
-              "OneBlock": "12962e8c-2b72-4100-85a4-eea0b44d5b70",
-          }
+          VEL = "f32ad6e8-551b-483d-bcca-fcc3fb593036"
+          PDIR = f"/var/lib/pterodactyl/volumes/{VEL}/plugins"
+          BK = "/var/lib/pterodactyl/backups/velocity-incompatible-auth"
 
-          lines = []
-          for name, cid in servers.items():
-              log = f"/var/lib/pterodactyl/volumes/{cid}/logs/latest.log"
-              warns = subprocess.run(["sudo", "-n", "grep", "WARN", log], capture_output=True, text=True).stdout.splitlines()
-              lines.append(f"{name}: {len(warns)} WARN lines")
-              for w in warns[-3:]:
-                  lines.append(f"  {w[:180]}")
+          subprocess.run(["sudo", "-n", "mkdir", "-p", BK], check=True)
+          jars = subprocess.run(["sudo", "-n", "find", PDIR, "-maxdepth", "1", "-iname", "*sonar*.jar"], capture_output=True, text=True).stdout.splitlines()
+          moved = []
+          for j in jars:
+              subprocess.run(["sudo", "-n", "mv", j, f"{BK}/{os.path.basename(j)}"], check=True)
+              moved.append(os.path.basename(j))
 
-          out = "\n".join(lines)
+          subprocess.run(["sudo", "-n", "docker", "restart", VEL], check=True)
 
           payload = json.dumps({
-              "name": "warn-audit",
+              "name": "vel-sonar-off",
               "head_sha": os.environ["SHA"],
               "status": "completed",
               "conclusion": "success",
               "output": {
-                  "title": "WARN Audit Across All 4 Servers",
-                  "summary": "```text\n" + out[:60000] + "\n```"
+                  "title": "Sonar Disabled & Velocity Restarted",
+                  "summary": f"```text\nMoved: {moved}\nRestarted Velocity.\n```"
               }
           }).encode("utf-8")
 
@@ -59,7 +55,7 @@ jobs:
                   "Authorization": f"Bearer {os.environ['GH_TOKEN']}",
                   "Accept": "application/vnd.github+json",
                   "Content-Type": "application/json",
-                  "User-Agent": "mcbot-warn-audit"
+                  "User-Agent": "mcbot-sonar-off"
               },
               method="POST"
           )

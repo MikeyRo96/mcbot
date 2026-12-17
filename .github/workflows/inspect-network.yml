@@ -1,4 +1,4 @@
-name: Disable Sonar on Velocity to Fix Timed Out
+name: Tail Lobby & Velocity Logs on Joining World
 
 on:
   push:
@@ -11,11 +11,11 @@ permissions:
   contents: read
 
 jobs:
-  disable_sonar:
+  diag_join_world:
     runs-on: self-hosted
     timeout-minutes: 5
     steps:
-      - name: Move Sonar jar to backup and restart Velocity
+      - name: Tail Lobby & Velocity logs
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPO: ${{ github.repository }}
@@ -24,27 +24,22 @@ jobs:
           python3 - <<'PY'
           import os, subprocess, json, urllib.request
 
-          VEL = "f32ad6e8-551b-483d-bcca-fcc3fb593036"
-          PDIR = f"/var/lib/pterodactyl/volumes/{VEL}/plugins"
-          BK = "/var/lib/pterodactyl/backups/velocity-incompatible-auth"
+          V_LOG = "/var/lib/pterodactyl/volumes/f32ad6e8-551b-483d-bcca-fcc3fb593036/logs/latest.log"
+          L_LOG = "/var/lib/pterodactyl/volumes/df7b528b-6e27-4f9a-86be-d9fc813b7a81/logs/latest.log"
 
-          subprocess.run(["sudo", "-n", "mkdir", "-p", BK], check=True)
-          jars = subprocess.run(["sudo", "-n", "find", PDIR, "-maxdepth", "1", "-iname", "*sonar*.jar"], capture_output=True, text=True).stdout.splitlines()
-          moved = []
-          for j in jars:
-              subprocess.run(["sudo", "-n", "mv", j, f"{BK}/{os.path.basename(j)}"], check=True)
-              moved.append(os.path.basename(j))
+          v = subprocess.run(["sudo", "-n", "tail", "-n", "12", V_LOG], capture_output=True, text=True).stdout.strip()
+          l = subprocess.run(["sudo", "-n", "tail", "-n", "15", L_LOG], capture_output=True, text=True).stdout.strip()
 
-          subprocess.run(["sudo", "-n", "docker", "restart", VEL], check=True)
+          out = "=== VELOCITY ===\n" + v + "\n\n=== LOBBY ===\n" + l
 
           payload = json.dumps({
-              "name": "vel-sonar-off",
+              "name": "join-world-diag",
               "head_sha": os.environ["SHA"],
               "status": "completed",
               "conclusion": "success",
               "output": {
-                  "title": "Sonar Disabled & Velocity Restarted",
-                  "summary": f"```text\nMoved: {moved}\nRestarted Velocity.\n```"
+                  "title": "Joining World Diag",
+                  "summary": "```text\n" + out[:60000] + "\n```"
               }
           }).encode("utf-8")
 
@@ -55,7 +50,7 @@ jobs:
                   "Authorization": f"Bearer {os.environ['GH_TOKEN']}",
                   "Accept": "application/vnd.github+json",
                   "Content-Type": "application/json",
-                  "User-Agent": "mcbot-sonar-off"
+                  "User-Agent": "mcbot-jw"
               },
               method="POST"
           )

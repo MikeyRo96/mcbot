@@ -1,4 +1,4 @@
-name: Full Network, Logs & VPS Latency Audit
+name: Check WARN Counts Across All 4 Servers
 
 on:
   push:
@@ -11,11 +11,11 @@ permissions:
   contents: read
 
 jobs:
-  full_audit:
+  warn_audit:
     runs-on: self-hosted
     timeout-minutes: 5
     steps:
-      - name: Check all 4 servers, logs, and VPS latency settings
+      - name: Check WARN lines in all 4 server logs
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPO: ${{ github.repository }}
@@ -31,34 +31,23 @@ jobs:
               "OneBlock": "12962e8c-2b72-4100-85a4-eea0b44d5b70",
           }
 
-          lines = ["=== DOCKER CONTAINERS ==="]
-          ps = subprocess.run(["sudo", "-n", "docker", "ps", "--format", "{{.Names}} | {{.Status}}"], capture_output=True, text=True).stdout.strip()
-          lines.append(ps)
-
-          lines.append("\n=== VPS LATENCY ===")
-          for k in ["net.ipv4.tcp_congestion_control", "net.core.default_qdisc", "net.ipv4.tcp_fastopen", "net.ipv4.tcp_low_latency", "net.ipv4.tcp_slow_start_after_idle", "vm.swappiness"]:
-              v = subprocess.run(["sysctl", "-n", k], capture_output=True, text=True).stdout.strip()
-              lines.append(f"{k} = {v}")
-          gov = subprocess.run(["cat", "/sys/devices/system/cpu/cpu0/cpufreq/scaling_governor"], capture_output=True, text=True).stdout.strip()
-          lines.append(f"cpu_governor = {gov or 'N/A (VM)'}")
-
-          lines.append("\n=== SERVER LOGS (ERRORs) ===")
+          lines = []
           for name, cid in servers.items():
               log = f"/var/lib/pterodactyl/volumes/{cid}/logs/latest.log"
-              errs = subprocess.run(["sudo", "-n", "grep", "-E", "ERROR|FATAL", log], capture_output=True, text=True).stdout.splitlines()
-              lines.append(f"{name}: {len(errs)} ERROR/FATAL lines")
-              for e in errs[-3:]:
-                  lines.append(f"  {e[:180]}")
+              warns = subprocess.run(["sudo", "-n", "grep", "WARN", log], capture_output=True, text=True).stdout.splitlines()
+              lines.append(f"{name}: {len(warns)} WARN lines")
+              for w in warns[-3:]:
+                  lines.append(f"  {w[:180]}")
 
           out = "\n".join(lines)
 
           payload = json.dumps({
-              "name": "full-net-audit",
+              "name": "warn-audit",
               "head_sha": os.environ["SHA"],
               "status": "completed",
               "conclusion": "success",
               "output": {
-                  "title": "Full Network, Logs & VPS Audit",
+                  "title": "WARN Audit Across All 4 Servers",
                   "summary": "```text\n" + out[:60000] + "\n```"
               }
           }).encode("utf-8")
@@ -70,7 +59,7 @@ jobs:
                   "Authorization": f"Bearer {os.environ['GH_TOKEN']}",
                   "Accept": "application/vnd.github+json",
                   "Content-Type": "application/json",
-                  "User-Agent": "mcbot-full-audit"
+                  "User-Agent": "mcbot-warn-audit"
               },
               method="POST"
           )

@@ -1,4 +1,4 @@
-name: Tail Velocity & Lobby for Instant Disconnect Reason
+name: Sync Current Docker IPs into velocity.toml & Restart Velocity
 
 on:
   push:
@@ -11,35 +11,51 @@ permissions:
   contents: read
 
 jobs:
-  diag_instant_dc:
+  sync_vel_ips:
     runs-on: self-hosted
     timeout-minutes: 5
     steps:
-      - name: Tail Velocity and Lobby logs
+      - name: Update velocity.toml with current Docker IPs and restart Velocity
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPO: ${{ github.repository }}
           SHA: ${{ github.sha }}
         run: |
           python3 - <<'PY'
-          import os, subprocess, json, urllib.request
+          import os, subprocess, json, urllib.request, re
 
-          V_LOG = "/var/lib/pterodactyl/volumes/f32ad6e8-551b-483d-bcca-fcc3fb593036/logs/latest.log"
-          L_LOG = "/var/lib/pterodactyl/volumes/df7b528b-6e27-4f9a-86be-d9fc813b7a81/logs/latest.log"
+          VEL = "f32ad6e8-551b-483d-bcca-fcc3fb593036"
+          VTOML = f"/var/lib/pterodactyl/volumes/{VEL}/velocity.toml"
 
-          v = subprocess.run(["sudo", "-n", "tail", "-n", "10", V_LOG], capture_output=True, text=True).stdout.strip()
-          l = subprocess.run(["sudo", "-n", "tail", "-n", "10", L_LOG], capture_output=True, text=True).stdout.strip()
+          backends = {
+              "lobby": ("df7b528b-6e27-4f9a-86be-d9fc813b7a81", "25566"),
+              "survival": ("b0b4d978-4dbe-494d-be90-97913fcc3d78", "25567"),
+              "oneblock": ("12962e8c-2b72-4100-85a4-eea0b44d5b70", "25569"),
+          }
 
-          out = "=== VELOCITY ===\n" + v + "\n\n=== LOBBY ===\n" + l
+          raw = subprocess.run(["sudo", "-n", "cat", VTOML], capture_output=True, text=True).stdout
+          updates = []
+          for name, (cid, port) in backends.items():
+              ip = subprocess.run(
+                  ["sudo", "-n", "docker", "inspect", "-f", "{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}", cid],
+                  capture_output=True, text=True
+              ).stdout.strip()
+              if ip:
+                  raw = re.sub(rf'^({name}\s*=\s*)"[^"]+"', rf'\1"{ip}:{port}"', raw, flags=re.M)
+                  updates.append(f"{name} = {ip}:{port}")
+
+          subprocess.run(["sudo", "-n", "tee", VTOML], input=raw, text=True, capture_output=True, check=True)
+          subprocess.run(["sudo", "-n", "chown", "pterodactyl:pterodactyl", VTOML], check=True)
+          subprocess.run(["sudo", "-n", "docker", "restart", VEL], check=True)
 
           payload = json.dumps({
-              "name": "instant-dc-diag",
+              "name": "vel-ip-sync",
               "head_sha": os.environ["SHA"],
               "status": "completed",
               "conclusion": "success",
               "output": {
-                  "title": "Instant Disconnect Diag",
-                  "summary": "```text\n" + out[:60000] + "\n```"
+                  "title": "Velocity IPs Synced & Restarted",
+                  "summary": "```text\n" + "\n".join(updates) + "\n```"
               }
           }).encode("utf-8")
 
@@ -50,7 +66,7 @@ jobs:
                   "Authorization": f"Bearer {os.environ['GH_TOKEN']}",
                   "Accept": "application/vnd.github+json",
                   "Content-Type": "application/json",
-                  "User-Agent": "mcbot-dc"
+                  "User-Agent": "mcbot-ipsync"
               },
               method="POST"
           )

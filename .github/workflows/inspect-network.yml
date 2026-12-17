@@ -1,4 +1,4 @@
-name: Use Host-Mapped Ports in velocity.toml & Restart Velocity
+name: Remove AuthMeVelocity from Velocity (Keep AuthMe on Lobby)
 
 on:
   push:
@@ -11,39 +11,35 @@ permissions:
   contents: read
 
 jobs:
-  fix_vel_ports:
+  remove_authmevel:
     runs-on: self-hosted
     timeout-minutes: 5
     steps:
-      - name: Set host-mapped IPs/ports in velocity.toml and restart Velocity
+      - name: Move AuthMeVelocity jar to backup and restart Velocity
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPO: ${{ github.repository }}
           SHA: ${{ github.sha }}
         run: |
           python3 - <<'PY'
-          import os, subprocess, json, urllib.request, re
+          import os, subprocess, json, urllib.request
 
           VEL = "f32ad6e8-551b-483d-bcca-fcc3fb593036"
-          VTOML = f"/var/lib/pterodactyl/volumes/{VEL}/velocity.toml"
+          PDIR = f"/var/lib/pterodactyl/volumes/{VEL}/plugins"
+          BK = "/var/lib/pterodactyl/backups/velocity-incompatible-auth"
 
-          raw = subprocess.run(["sudo", "-n", "cat", VTOML], capture_output=True, text=True).stdout
-          raw = re.sub(r'^(lobby\s*=\s*)"[^"]+"', r'\1"172.18.0.1:25566"', raw, flags=re.M)
-          raw = re.sub(r'^(survival\s*=\s*)"[^"]+"', r'\1"172.18.0.1:25567"', raw, flags=re.M)
-          raw = re.sub(r'^(oneblock\s*=\s*)"[^"]+"', r'\1"169.58.65.236:25569"', raw, flags=re.M)
-
-          subprocess.run(["sudo", "-n", "tee", VTOML], input=raw, text=True, capture_output=True, check=True)
-          subprocess.run(["sudo", "-n", "chown", "pterodactyl:pterodactyl", VTOML], check=True)
+          subprocess.run(["sudo", "-n", "mkdir", "-p", BK], check=True)
+          subprocess.run(["sudo", "-n", "mv", f"{PDIR}/AuthMeVelocity-Velocity-4.3.0.jar", f"{BK}/AuthMeVelocity-Velocity-4.3.0.jar"], capture_output=True)
           subprocess.run(["sudo", "-n", "docker", "restart", VEL], check=True)
 
           payload = json.dumps({
-              "name": "vel-host-ports",
+              "name": "vel-authmevel-off",
               "head_sha": os.environ["SHA"],
               "status": "completed",
               "conclusion": "success",
               "output": {
-                  "title": "Velocity Host-Mapped Ports Applied",
-                  "summary": "```text\nlobby = 172.18.0.1:25566\nsurvival = 172.18.0.1:25567\noneblock = 169.58.65.236:25569\nRestarted Velocity.\n```"
+                  "title": "AuthMeVelocity Removed & Velocity Restarted",
+                  "summary": "```text\nMoved AuthMeVelocity-Velocity-4.3.0.jar to backup and restarted Velocity.\n```"
               }
           }).encode("utf-8")
 
@@ -54,7 +50,7 @@ jobs:
                   "Authorization": f"Bearer {os.environ['GH_TOKEN']}",
                   "Accept": "application/vnd.github+json",
                   "Content-Type": "application/json",
-                  "User-Agent": "mcbot-hports"
+                  "User-Agent": "mcbot-amv"
               },
               method="POST"
           )

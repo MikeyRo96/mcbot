@@ -1,4 +1,4 @@
-name: Tail Lobby & Velocity Logs on Joining World
+name: Test Live Minecraft Ping & Latency to Velocity + Backends
 
 on:
   push:
@@ -11,35 +11,89 @@ permissions:
   contents: read
 
 jobs:
-  diag_join_world:
+  mc_ping_test:
     runs-on: self-hosted
     timeout-minutes: 5
     steps:
-      - name: Tail Lobby & Velocity logs
+      - name: Test MC SLP ping to Velocity and all backend servers
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPO: ${{ github.repository }}
           SHA: ${{ github.sha }}
         run: |
           python3 - <<'PY'
-          import os, subprocess, json, urllib.request
+          import os, subprocess, json, urllib.request, socket, struct, time, re
 
-          V_LOG = "/var/lib/pterodactyl/volumes/f32ad6e8-551b-483d-bcca-fcc3fb593036/logs/latest.log"
-          L_LOG = "/var/lib/pterodactyl/volumes/df7b528b-6e27-4f9a-86be-d9fc813b7a81/logs/latest.log"
+          def varint(n):
+              out = bytearray()
+              while True:
+                  b = n & 0x7F
+                  n >>= 7
+                  if n:
+                      out.append(b | 0x80)
+                  else:
+                      out.append(b)
+                      break
+              return bytes(out)
 
-          v = subprocess.run(["sudo", "-n", "tail", "-n", "12", V_LOG], capture_output=True, text=True).stdout.strip()
-          l = subprocess.run(["sudo", "-n", "tail", "-n", "15", L_LOG], capture_output=True, text=True).stdout.strip()
+          def read_varint(s):
+              num = 0
+              for i in range(5):
+                  b = s.recv(1)
+                  if not b:
+                      return 0
+                  val = b[0]
+                  num |= (val & 0x7F) << (7 * i)
+                  if not (val & 0x80):
+                      break
+              return num
 
-          out = "=== VELOCITY ===\n" + v + "\n\n=== LOBBY ===\n" + l
+          def mc_ping(host, port):
+              t0 = time.perf_counter()
+              s = socket.create_connection((host, port), timeout=5)
+              t_tcp = (time.perf_counter() - t0) * 1000
+              hb = host.encode()
+              data = varint(0) + varint(767) + varint(len(hb)) + hb + struct.pack(">H", port) + varint(1)
+              s.sendall(varint(len(data)) + data)
+              s.sendall(b"\x01\x00")
+              _ = read_varint(s)
+              _ = read_varint(s)
+              slen = read_varint(s)
+              buf = b""
+              while len(buf) < slen:
+                  chunk = s.recv(slen - len(buf))
+                  if not chunk:
+                      break
+                  buf += chunk
+              s.close()
+              t_total = (time.perf_counter() - t0) * 1000
+              return t_tcp, t_total, len(buf)
 
+          vtoml = subprocess.run(["sudo", "-n", "cat", "/var/lib/pterodactyl/volumes/f32ad6e8-551b-483d-bcca-fcc3fb593036/velocity.toml"], capture_output=True, text=True).stdout
+          targets = [("Velocity (public)", "127.0.0.1", 25565)]
+          for m in re.finditer(r'^(\w+)\s*=\s*"([^":]+):(\d+)"', vtoml, re.M):
+              if m.group(1) in ("lobby", "survival", "oneblock"):
+                  targets.append((m.group(1), m.group(2), int(m.group(3))))
+
+          lines = []
+          all_ok = True
+          for name, h, p in targets:
+              try:
+                  tcp_ms, slp_ms, plen = mc_ping(h, p)
+                  lines.append(f"OK  {name:18s} ({h}:{p}) | TCP: {tcp_ms:.2f} ms | MC SLP: {slp_ms:.2f} ms | {plen}B")
+              except Exception as e:
+                  all_ok = False
+                  lines.append(f"ERR {name:18s} ({h}:{p}) | {e}")
+
+          out = "\n".join(lines)
           payload = json.dumps({
-              "name": "join-world-diag",
+              "name": "mc-live-ping",
               "head_sha": os.environ["SHA"],
               "status": "completed",
-              "conclusion": "success",
+              "conclusion": "success" if all_ok else "failure",
               "output": {
-                  "title": "Joining World Diag",
-                  "summary": "```text\n" + out[:60000] + "\n```"
+                  "title": "Live Minecraft Ping & Latency Test",
+                  "summary": "```text\n" + out + "\n```"
               }
           }).encode("utf-8")
 
@@ -50,7 +104,7 @@ jobs:
                   "Authorization": f"Bearer {os.environ['GH_TOKEN']}",
                   "Accept": "application/vnd.github+json",
                   "Content-Type": "application/json",
-                  "User-Agent": "mcbot-jw"
+                  "User-Agent": "mcbot-ping"
               },
               method="POST"
           )

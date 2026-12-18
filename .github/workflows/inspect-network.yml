@@ -1,4 +1,4 @@
-name: Restore Docker Container IPs in velocity.toml & Restart Velocity
+name: Find & Fix "The command ob is blocked!" on OneBlock
 
 on:
   push:
@@ -11,51 +11,33 @@ permissions:
   contents: read
 
 jobs:
-  restore_docker_ips:
+  fix_cmd_blocked:
     runs-on: self-hosted
     timeout-minutes: 5
     steps:
-      - name: Set exact Docker container IPs in velocity.toml and restart Velocity
+      - name: Find which plugin blocks 'ob' on OneBlock
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPO: ${{ github.repository }}
           SHA: ${{ github.sha }}
         run: |
           python3 - <<'PY'
-          import os, subprocess, json, urllib.request, re
+          import os, subprocess, json, urllib.request
 
-          VEL = "f32ad6e8-551b-483d-bcca-fcc3fb593036"
-          VTOML = f"/var/lib/pterodactyl/volumes/{VEL}/velocity.toml"
-
-          backends = {
-              "lobby": ("df7b528b-6e27-4f9a-86be-d9fc813b7a81", "25566"),
-              "survival": ("b0b4d978-4dbe-494d-be90-97913fcc3d78", "25567"),
-              "oneblock": ("12962e8c-2b72-4100-85a4-eea0b44d5b70", "25569"),
-          }
-
-          raw = subprocess.run(["sudo", "-n", "cat", VTOML], capture_output=True, text=True).stdout
-          updates = []
-          for name, (cid, port) in backends.items():
-              ip = subprocess.run(
-                  ["sudo", "-n", "docker", "inspect", "-f", "{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}", cid],
-                  capture_output=True, text=True
-              ).stdout.strip()
-              if ip:
-                  raw = re.sub(rf'^({name}\s*=\s*)"[^"]+"', rf'\1"{ip}:{port}"', raw, flags=re.M)
-                  updates.append(f"{name} = {ip}:{port}")
-
-          subprocess.run(["sudo", "-n", "tee", VTOML], input=raw, text=True, capture_output=True, check=True)
-          subprocess.run(["sudo", "-n", "chown", "pterodactyl:pterodactyl", VTOML], check=True)
-          subprocess.run(["sudo", "-n", "docker", "restart", VEL], check=True)
+          OB = "/var/lib/pterodactyl/volumes/12962e8c-2b72-4100-85a4-eea0b44d5b70/plugins"
+          hits = subprocess.run(
+              ["sudo", "-n", "grep", "-rn", "is blocked!", OB],
+              capture_output=True, text=True
+          ).stdout.strip()
 
           payload = json.dumps({
-              "name": "vel-docker-ips",
+              "name": "ob-cmd-blocked",
               "head_sha": os.environ["SHA"],
               "status": "completed",
               "conclusion": "success",
               "output": {
-                  "title": "Docker Container IPs Restored in velocity.toml",
-                  "summary": "```text\n" + "\n".join(updates) + "\n```"
+                  "title": "OneBlock Blocked Command Source",
+                  "summary": "```text\n" + (hits[:60000] if hits else "No match in OneBlock/plugins") + "\n```"
               }
           }).encode("utf-8")
 
@@ -66,7 +48,7 @@ jobs:
                   "Authorization": f"Bearer {os.environ['GH_TOKEN']}",
                   "Accept": "application/vnd.github+json",
                   "Content-Type": "application/json",
-                  "User-Agent": "mcbot-dips"
+                  "User-Agent": "mcbot-cmdblk"
               },
               method="POST"
           )

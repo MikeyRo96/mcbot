@@ -1,4 +1,4 @@
-name: Find & Fix "The command ob is blocked!" on OneBlock
+name: Translate ProAntiTab Blocked Message on OneBlock
 
 on:
   push:
@@ -11,11 +11,11 @@ permissions:
   contents: read
 
 jobs:
-  fix_cmd_blocked:
+  pat_ro:
     runs-on: self-hosted
     timeout-minutes: 5
     steps:
-      - name: Find which plugin blocks 'ob' on OneBlock
+      - name: Translate ProAntiTab blocked message on OneBlock
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPO: ${{ github.repository }}
@@ -24,20 +24,21 @@ jobs:
           python3 - <<'PY'
           import os, subprocess, json, urllib.request
 
-          OB = "/var/lib/pterodactyl/volumes/12962e8c-2b72-4100-85a4-eea0b44d5b70/plugins"
-          hits = subprocess.run(
-              ["sudo", "-n", "grep", "-rn", "is blocked!", OB],
-              capture_output=True, text=True
-          ).stdout.strip()
+          PAT = "/var/lib/pterodactyl/volumes/12962e8c-2b72-4100-85a4-eea0b44d5b70/plugins/ProAntiTab/config.yml"
+          raw = subprocess.run(["sudo", "-n", "cat", PAT], capture_output=True, text=True).stdout
+          raw = raw.replace("&cThe command %command% is blocked!", "&cComanda %command% este blocata!")
+          raw = raw.replace("&cThis sub-argument is blocked!", "&cAcest sub-argument este blocat!")
+          subprocess.run(["sudo", "-n", "tee", PAT], input=raw, text=True, capture_output=True, check=True)
+          subprocess.run(["sudo", "-n", "chown", "pterodactyl:pterodactyl", PAT], check=True)
 
           payload = json.dumps({
-              "name": "ob-cmd-blocked",
+              "name": "ob-pat-ro",
               "head_sha": os.environ["SHA"],
               "status": "completed",
               "conclusion": "success",
               "output": {
-                  "title": "OneBlock Blocked Command Source",
-                  "summary": "```text\n" + (hits[:60000] if hits else "No match in OneBlock/plugins") + "\n```"
+                  "title": "ProAntiTab Message Translated",
+                  "summary": "```text\nTranslated ProAntiTab blocked messages on OneBlock.\n```"
               }
           }).encode("utf-8")
 
@@ -48,7 +49,7 @@ jobs:
                   "Authorization": f"Bearer {os.environ['GH_TOKEN']}",
                   "Accept": "application/vnd.github+json",
                   "Content-Type": "application/json",
-                  "User-Agent": "mcbot-cmdblk"
+                  "User-Agent": "mcbot-pat"
               },
               method="POST"
           )

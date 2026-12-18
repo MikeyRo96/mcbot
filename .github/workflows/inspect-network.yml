@@ -1,4 +1,4 @@
-name: Tail OneBlock Log for /ob Command
+name: Fix ProAntiTab cancel-blocked-commands & Check /ob
 
 on:
   push:
@@ -11,30 +11,46 @@ permissions:
   contents: read
 
 jobs:
-  ob_log_tail:
+  fix_pat_exact:
     runs-on: self-hosted
     timeout-minutes: 5
     steps:
-      - name: Tail OneBlock latest.log
+      - name: Inspect lines 385-410 of ProAntiTab/config.yml and force-disable blocking
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPO: ${{ github.repository }}
           SHA: ${{ github.sha }}
         run: |
           python3 - <<'PY'
-          import os, subprocess, json, urllib.request
+          import os, subprocess, json, urllib.request, re
 
-          OB_LOG = "/var/lib/pterodactyl/volumes/12962e8c-2b72-4100-85a4-eea0b44d5b70/logs/latest.log"
-          out = subprocess.run(["sudo", "-n", "tail", "-n", "25", OB_LOG], capture_output=True, text=True).stdout.strip()
+          OB = "12962e8c-2b72-4100-85a4-eea0b44d5b70"
+          PAT = f"/var/lib/pterodactyl/volumes/{OB}/plugins/ProAntiTab/config.yml"
+          raw = subprocess.run(["sudo", "-n", "cat", PAT], capture_output=True, text=True).stdout
+          lines = raw.splitlines()
+          snippet = "\n".join(f"{i+1}: {lines[i]}" for i in range(max(0, 384), min(len(lines), 410)))
+
+          # Replace any 'enabled: true' inside cancel-blocked-commands block
+          new = re.sub(
+              r'(cancel-blocked-commands:.*?enabled:\s*)true',
+              r'\1false',
+              raw,
+              flags=re.S
+          )
+          changed = (new != raw)
+          if changed:
+              subprocess.run(["sudo", "-n", "tee", PAT], input=new, text=True, capture_output=True, check=True)
+              subprocess.run(["sudo", "-n", "chown", "pterodactyl:pterodactyl", PAT], check=True)
+              subprocess.run(["sudo", "-n", "docker", "restart", OB], check=True)
 
           payload = json.dumps({
-              "name": "ob-log-tail",
+              "name": "ob-pat-exact",
               "head_sha": os.environ["SHA"],
               "status": "completed",
               "conclusion": "success",
               "output": {
-                  "title": "OneBlock Latest Log",
-                  "summary": "```text\n" + out[:60000] + "\n```"
+                  "title": "ProAntiTab Exact Check",
+                  "summary": f"```text\nChanged: {changed}\n{snippet}\n```"
               }
           }).encode("utf-8")
 
@@ -45,7 +61,7 @@ jobs:
                   "Authorization": f"Bearer {os.environ['GH_TOKEN']}",
                   "Accept": "application/vnd.github+json",
                   "Content-Type": "application/json",
-                  "User-Agent": "mcbot-oblog"
+                  "User-Agent": "mcbot-patexact"
               },
               method="POST"
           )

@@ -1,4 +1,4 @@
-name: Diagnose AOneBlock addon, command registration and permissions
+name: Inspect AOneBlock load errors, aliases and player permissions
 
 on:
   push:
@@ -11,11 +11,11 @@ permissions:
   contents: read
 
 jobs:
-  ob_diag:
+  ob_focused_diag:
     runs-on: self-hosted
     timeout-minutes: 5
     steps:
-      - name: Inspect addon jar, BentoBox registration, commands and permissions
+      - name: Read focused BentoBox/AOneBlock startup log and non-database config
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPO: ${{ github.repository }}
@@ -24,18 +24,19 @@ jobs:
           python3 - <<'PY'
           import os, subprocess, json, urllib.request
           root = "/var/lib/pterodactyl/volumes/12962e8c-2b72-4100-85a4-eea0b44d5b70"
-          cmds = {
-            "plugin jars": ["sudo", "-n", "find", root + "/plugins", "-maxdepth", "3", "-type", "f", "-iname", "*.jar", "-printf", "%P\\n"],
-            "BentoBox/AOneBlock logs": ["sudo", "-n", "sh", "-c", "grep -hniE 'BentoBox|AOneBlock|AOneBlock|registered command|command.*ob|island.*command|addon' '" + root + "/logs/'*.log 2>/dev/null | tail -n 100"],
-            "BentoBox config and permission references": ["sudo", "-n", "sh", "-c", "grep -RniE 'aoneblock|permission|command|island' '" + root + "/plugins/BentoBox' 2>/dev/null | head -n 100"],
-            "player command context": ["sudo", "-n", "sh", "-c", "grep -hniE 'iZentric issued server command: /(ob|oneblock|is|island)|Unknown command|no permission|permission' '" + root + "/logs/'*.log 2>/dev/null | tail -n 60"],
-          }
-          sections = []
-          for title, cmd in cmds.items():
-            r = subprocess.run(cmd, capture_output=True, text=True)
-            sections.append("## " + title + "\n" + (r.stdout.strip() or f"(no output; rc={r.returncode}; {r.stderr[:400]})"))
-          summary = "\n\n".join(sections)[:60000]
-          payload = json.dumps({"name":"ob-deep-diag","head_sha":os.environ["SHA"],"status":"completed","conclusion":"success","output":{"title":"AOneBlock /ob Deep Diagnosis","summary":"```text\n"+summary+"\n```"}}).encode()
-          req = urllib.request.Request(f"https://api.github.com/repos/{os.environ['REPO']}/check-runs", data=payload, headers={"Authorization":f"Bearer {os.environ['GH_TOKEN']}","Accept":"application/vnd.github+json","Content-Type":"application/json","User-Agent":"mcbot-deepdiag"}, method="POST")
-          urllib.request.urlopen(req, timeout=20).read()
+          commands = [
+            ("addon start and errors", ["sudo","-n","sh","-c",f"grep -hniE 'AOneBlock|BentoBox|addon.*load|load.*addon|exception|error|failed|registered' '{root}'/logs/latest.log '{root}'/logs/202*.log 2>/dev/null | tail -n 100"]),
+            ("BentoBox top-level config files", ["sudo","-n","find",root+"/plugins/BentoBox","-maxdepth","3","-type","f","\\(","-name","config.yml","-o","-name","settings.yml","-o","-name","*.json","\\)","-not","-path","*/database/*","-not","-path","*/locales/*","-printf","%P\\n"]),
+            ("AOneBlock command and alias config", ["sudo","-n","sh","-c",f"grep -RniE 'alias|command|permission|create|island' '{root}'/plugins/BentoBox/addons/AOneBlock '{root}'/plugins/BentoBox/config.yml 2>/dev/null | head -n 100"]),
+            ("ProAntiTab command rules", ["sudo","-n","sh","-c",f"grep -n -A18 -B3 -E 'blocked-commands|cancel-blocked-commands|ob|oneblock|island' '{root}'/plugins/ProAntiTab/config.yml | head -n 100"]),
+            ("iZentric recent command events", ["sudo","-n","sh","-c",f"grep -hniE 'iZentric issued server command|Unknown command|no permission|permission' '{root}'/logs/latest.log 2>/dev/null | tail -n 40"]),
+          ]
+          sections=[]
+          for title,cmd in commands:
+            r=subprocess.run(cmd,capture_output=True,text=True)
+            sections.append("## "+title+"\n"+(r.stdout.strip() or f"(empty; rc={r.returncode}; {r.stderr[:250]})"))
+          summary="\n\n".join(sections)[:58000]
+          payload=json.dumps({"name":"ob-focused-diag","head_sha":os.environ["SHA"],"status":"completed","conclusion":"success","output":{"title":"AOneBlock Focused Diagnosis","summary":"```text\n"+summary+"\n```"}}).encode()
+          req=urllib.request.Request(f"https://api.github.com/repos/{os.environ['REPO']}/check-runs",data=payload,headers={"Authorization":f"Bearer {os.environ['GH_TOKEN']}","Accept":"application/vnd.github+json","Content-Type":"application/json","User-Agent":"mcbot-focusdiag"},method="POST")
+          urllib.request.urlopen(req,timeout=20).read()
           PY

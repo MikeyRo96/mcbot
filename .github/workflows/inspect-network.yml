@@ -39,10 +39,15 @@ jobs:
                   section="\n".join(f"{i+1}: {lines[i]}" for i in matches)
               sections.append("## "+title+"\n"+section[:14000])
           conf=sudo("cat",addon+"/config.yml").stdout
-          sections.append("## AOneBlock config command-related lines\n"+"\n".join(f"{i+1}: {l}" for i,l in enumerate(conf.splitlines()) if re.search(r"command|alias|permission|create",l,re.I))[:8000])
+          sections.append("## AOneBlock config command section\n"+"\n".join(f"{i+1}: {l}" for i,l in enumerate(conf.splitlines()[:32])))
+          sections.append("## PAT files and active groups\n"+sudo("find",root+"/plugins/ProAntiTab","-maxdepth","3","-type","f","-printf","%P\\n").stdout[:5000])
+          patgroups=sudo("sh","-c",f"for f in '{root}'/plugins/ProAntiTab/groups.yml '{root}'/plugins/ProAntiTab/groups/*.yml; do [ -f \"$f\" ] && echo ==== $f && sed -n '1,220p' \"$f\"; done")
+          sections.append("## PAT group commands rules\n"+(patgroups.stdout[:16000] or "(no groups files found)"))
+          jarlist=sudo("find",addon,"-maxdepth","1","-type","f","-name","*.jar","-printf","%f\\n")
+          sections.append("## AOneBlock addon jars\n"+jarlist.stdout)
           jar=addon+"/AOneBlock-1.28.0.jar"
-          meta=sudo("unzip","-p",jar,"plugin.yml")
-          sections.append("## AOneBlock plugin.yml command declarations\n"+(meta.stdout[:12000] or f"(could not read plugin.yml rc={meta.returncode}: {meta.stderr[:300]})"))
+          meta=sudo("sh","-c",f"unzip -p '{jar}' plugin.yml 2>/dev/null || jar xf '{jar}' plugin.yml")
+          sections.append("## AOneBlock plugin.yml command declarations\n"+(meta.stdout[:12000] or f"(metadata not read; rc={meta.returncode}: {meta.stderr[:300]})"))
           log=sudo("grep","-hniE","ProAntiTab|AOneBlock|BentoBox|Unknown command|tab completion|command map",root+"/logs/latest.log")
           sections.append("## Current startup and command log matches\n"+"\n".join(log.stdout.splitlines()[-50:])[:8000])
           summary="\n\n".join(sections)

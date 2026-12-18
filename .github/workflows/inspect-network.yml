@@ -21,12 +21,8 @@ jobs:
           python3 - <<'PY'
           import os,subprocess,json,urllib.request
           root="/var/lib/pterodactyl/volumes/b0b4d978-4dbe-494d-be90-97913fcc3d78/plugins/DeluxeMenus/gui_menus/jobs/jobs_main.yml"
-          ranges=[(118,145),(192,215),(265,290),(340,365),(412,440)]
-          parts=[]
-          for a,b in ranges:
-            r=subprocess.run(["sudo","-n","sed","-n",f"{a},{b}p",root],capture_output=True,text=True,timeout=20)
-            parts.append(f"## jobs_main.yml {a}-{b}\n{r.stdout}")
-          summary="\n".join(parts)
+          r=subprocess.run(["sudo","-n","grep","-nE","display_name:|^[[:space:]]*-[[:space:]]*['\\\"]",root],capture_output=True,text=True,timeout=30)
+          summary="## All visible Jobs names, descriptions, and action labels\n"+r.stdout[:25000]
           payload=json.dumps({"name":"survival-jobs-text-context","head_sha":os.environ["SHA"],"status":"completed","conclusion":"success","output":{"title":"Survival Jobs Menu English Text Context","summary":"```text\n"+summary[:30000]+"\n```"}}).encode()
           req=urllib.request.Request(f"https://api.github.com/repos/{os.environ['REPO']}/check-runs",data=payload,headers={"Authorization":f"Bearer {os.environ['GH_TOKEN']}","Accept":"application/vnd.github+json","Content-Type":"application/json","User-Agent":"mcbot-survival-jobs-context"},method="POST")
           urllib.request.urlopen(req,timeout=20).read()

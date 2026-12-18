@@ -94,11 +94,47 @@ jobs:
             text=sudo("cat",path).stdout
             updated=text
             for old,new in replacements.items(): updated=updated.replace(old,new)
+            # Translate English claimblock wording only in player-visible menu text; preserve command aliases/actions.
+            visible_lines=[]
+            for line in updated.splitlines(keepends=True):
+              is_visible=bool(re.match(r"^\s*(?:menu_title|display_name):",line)) or bool(re.match(r"^\s*-\s*['\"](?!\[)",line))
+              if is_visible:
+                line=re.sub(r"(?i)\bclaimblocks\b","blocurile de protecție",line)
+                line=re.sub(r"(?i)\bclaimblock\b","bloc de protecție",line)
+              visible_lines.append(line)
+            updated="".join(visible_lines)
             if updated!=text:
               p=subprocess.run(["sudo","-n","tee",path],input=updated,text=True,capture_output=True,timeout=30)
               if p.returncode: raise RuntimeError("Could not update menu "+path+": "+p.stderr)
               sudo("chown","pterodactyl:pterodactyl",path,check=True)
               edited+=1
+          # Keep the complete bundled Romanian Essentials locale; a sparse external bundle would otherwise fall back to English.
+          jar=root+"/plugins/EssentialsX-2.22.1-dev+28-f8724e2.jar"
+          extract_code="import sys,zipfile; z=zipfile.ZipFile(sys.argv[1]); sys.stdout.write(z.read('messages_ro.properties').decode('utf-8'))"
+          bundled=sudo("python3","-c",extract_code,jar).stdout
+          if not bundled or "messages_ro.properties" not in sudo("python3","-c","import zipfile,sys; print('messages_ro.properties' in zipfile.ZipFile(sys.argv[1]).namelist())",jar).stdout:
+            raise RuntimeError("Could not extract complete built-in Romanian Essentials bundle")
+          props_dir=root+"/plugins/Essentials/messages"
+          props_path=props_dir+"/messages_ro.properties"
+          existing=sudo("cat",props_path).stdout
+          overrides={}
+          for line in existing.splitlines():
+            if line and not line.lstrip().startswith("#") and "=" in line:
+              k,v=line.split("=",1); overrides[k]=v
+          merged=[]; used=set()
+          for line in bundled.splitlines():
+            if line and not line.lstrip().startswith("#") and "=" in line:
+              k,_=line.split("=",1)
+              if k in overrides:
+                merged.append(k+"="+overrides[k]); used.add(k)
+              else: merged.append(line)
+            else: merged.append(line)
+          for k,v in overrides.items():
+            if k not in used: merged.append(k+"="+v)
+          complete="\n".join(merged)+"\n"
+          p=subprocess.run(["sudo","-n","tee",props_path],input=complete,text=True,capture_output=True,timeout=30)
+          if p.returncode: raise RuntimeError("Could not restore full Romanian Essentials bundle: "+p.stderr)
+          sudo("chown","pterodactyl:pterodactyl",props_path,check=True)
           # Validate the configured locale and custom overrides before restarting.
           essentials=root+"/plugins/Essentials/config.yml"
           cfg=sudo("grep","-n","^locale:",essentials).stdout.strip()
@@ -114,10 +150,15 @@ jobs:
           for i,path in enumerate([ps_path,essentials,props]): sudo("cp","-p",path,f"{backup}/{i}-{path.rsplit('/',1)[-1]}",check=True)
           restart=sudo("docker","restart","b0b4d978-4dbe-494d-be90-97913fcc3d78")
           if restart.returncode: raise RuntimeError("Survival restart failed: "+restart.stderr)
-          time.sleep(55)
+          # Wait for the server to finish initialization, not merely for the Docker container to be running.
+          log=""
+          for _ in range(36):
+            log=sudo("tail","-n","700",root+"/logs/latest.log").stdout
+            if re.search(r"Done \(.*For help, type",log): break
+            time.sleep(5)
           status=sudo("docker","inspect","-f","{{.State.Status}}", "b0b4d978-4dbe-494d-be90-97913fcc3d78").stdout.strip()
-          log=sudo("tail","-n","500",root+"/logs/latest.log").stdout
-          evidence="\n".join(x for x in log.splitlines() if re.search(r"Done \(|Using locale|ProtectionStones|DeluxeMenus|Essentials.*(locale|loaded)|ERROR",x,re.I))[-12000:]
+          log=sudo("tail","-n","700",root+"/logs/latest.log").stdout
+          evidence="\n".join(x for x in log.splitlines() if re.search(r"Done \(|Using locale|ProtectionStones|DeluxeMenus|Essentials.*(locale|loaded)|ERROR",x,re.I))[-14000:]
           locale_loaded=bool(re.search(r"Using locale ro",log,re.I))
           summary=(f"Essentials config: {cfg}\nEssentials Romanian overrides: {len([x for x in props_text.splitlines() if '=' in x and not x.startswith('#')])} keys\n"
             f"Romanian /tpa and /spawn override keys validated: yes\nProtectionStones English phrase replacements applied: yes\nDeluxeMenus files updated this pass: {edited}\n"

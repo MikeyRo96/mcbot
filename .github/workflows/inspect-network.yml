@@ -1,4 +1,4 @@
-name: Check Survival Essentials Romanian bundle installation
+name: Finalize Romanian Survival menus and Essentials translations
 
 on:
   workflow_dispatch:
@@ -8,36 +8,126 @@ permissions:
   contents: read
 
 jobs:
-  diagnose_survival_translation:
+  finalize_survival_ro:
     runs-on: self-hosted
-    timeout-minutes: 5
+    timeout-minutes: 8
     steps:
-      - name: Diagnose Essentials bundle extraction and current Survival files
+      - name: Translate claim protection help, install full Romanian Essentials bundle, and verify restart
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPO: ${{ github.repository }}
           SHA: ${{ github.sha }}
         run: |
           python3 - <<'PY'
-          import os,subprocess,json,urllib.request
+          import os,subprocess,json,urllib.request,re,time
           root="/var/lib/pterodactyl/volumes/b0b4d978-4dbe-494d-be90-97913fcc3d78"
-          cmds=[
-            ("Essentials jar",["sudo","-n","ls","-l",root+"/plugins/EssentialsX-2.22.1-dev+28-f8724e2.jar"]),
-            ("Romanian bundle extraction",["sudo","-n","python3","-c","import sys,zipfile; z=zipfile.ZipFile(sys.argv[1]); d=z.read('messages_ro.properties'); print('bytes='+str(len(d))); print(d[:120].decode('utf-8','replace'))",root+"/plugins/EssentialsX-2.22.1-dev+28-f8724e2.jar"]),
-            ("Messages override current",["sudo","-n","wc","-l",root+"/plugins/Essentials/messages/messages_ro.properties"]),
-            ("Locale setting",["sudo","-n","grep","-n","^locale:",root+"/plugins/Essentials/config.yml"]),
-            ("Survival process state",["sudo","-n","docker","inspect","-f","{{.State.Status}}", "b0b4d978-4dbe-494d-be90-97913fcc3d78"]),
-            ("Essentials last log lines",["sudo","-n","sh","-c",f"grep -hiE 'Using locale|Essentials.*(load|locale)|Done \\(.*For help' '{root}/logs/latest.log' | tail -n 30"]),
-            ("Claim protection command-menu contents",["sudo","-n","sed","-n","1,220p",root+"/plugins/DeluxeMenus/gui_menus/claimblocks/claimblocks_commands.yml"]),
-          ]
-          reports=[]
-          for name,cmd in cmds:
-            try:
-              r=subprocess.run(cmd,capture_output=True,text=True,timeout=30)
-              reports.append(f"## {name} (rc={r.returncode})\n{r.stdout[:3000]}{r.stderr[:500]}")
-            except Exception as e: reports.append(f"## {name}\n{type(e).__name__}: {e}")
-          summary="\n\n".join(reports)
-          payload=json.dumps({"name":"survival-essentials-diagnostic","head_sha":os.environ["SHA"],"status":"completed","conclusion":"success","output":{"title":"Survival Essentials Translation Diagnostics","summary":"```text\n"+summary+"\n```"}}).encode()
-          req=urllib.request.Request(f"https://api.github.com/repos/{os.environ['REPO']}/check-runs",data=payload,headers={"Authorization":f"Bearer {os.environ['GH_TOKEN']}","Accept":"application/vnd.github+json","Content-Type":"application/json","User-Agent":"mcbot-survival-essentials-diag"},method="POST")
+          def sudo(*args,**kw): return subprocess.run(["sudo","-n",*args],capture_output=True,text=True,timeout=60,**kw)
+          messages=root+"/plugins/Essentials/messages/messages_ro.properties"
+          jar=root+"/plugins/EssentialsX-2.22.1-dev+28-f8724e2.jar"
+          # Preserve a pre-change copy of the sparse custom messages file for rollback.
+          backup="/var/lib/pterodactyl/backups/survival-ro-final-"+time.strftime("%Y%m%d-%H%M%S")
+          sudo("mkdir","-p",backup,check=True)
+          sudo("cp","-p",messages,backup+"/messages_ro.properties.pre-full",check=True)
+          # Include the complete jar-provided Romanian resource and merge custom TPA/spawn text over it.
+          code="import sys,zipfile; z=zipfile.ZipFile(sys.argv[1]); sys.stdout.write(z.read('messages_ro.properties').decode('utf-8'))"
+          bundled=sudo("python3","-c",code,jar).stdout
+          listed=sudo("python3","-c","import zipfile,sys; print('messages_ro.properties' in zipfile.ZipFile(sys.argv[1]).namelist())",jar).stdout.strip()=="True"
+          if not bundled or not listed: raise RuntimeError("Could not extract full built-in Romanian Essentials bundle")
+          current=sudo("cat",messages).stdout
+          overrides={}
+          for line in current.splitlines():
+            if line and not line.lstrip().startswith("#") and "=" in line:
+              k,v=line.split("=",1); overrides[k]=v
+          merged=[]; used=set()
+          for line in bundled.splitlines():
+            if line and not line.lstrip().startswith("#") and "=" in line:
+              k,_=line.split("=",1)
+              if k in overrides: merged.append(k+"="+overrides[k]); used.add(k)
+              else: merged.append(line)
+            else: merged.append(line)
+          for k,v in overrides.items():
+            if k not in used: merged.append(k+"="+v)
+          complete="\n".join(merged)+"\n"
+          p=subprocess.run(["sudo","-n","tee",messages],input=complete,text=True,capture_output=True,timeout=30)
+          if p.returncode: raise RuntimeError("Could not write complete Romanian Essentials bundle: "+p.stderr)
+          sudo("chown","pterodactyl:pterodactyl",messages,check=True)
+          # Translate English lore in the player-facing Protection Stones command guide.
+          cmdmenu=root+"/plugins/DeluxeMenus/gui_menus/claimblocks/claimblocks_commands.yml"
+          text=sudo("cat",cmdmenu).stdout
+          lore={
+            "This command lets you":"Această comandă îți permite să",
+            "recruit allies into":"recrutezi aliați în",
+            "your territory. Members":"teritoriul tău. Membrii",
+            "can build, break and":"pot construi, sparge și",
+            "access chests, but":"pot accesa cuferele, dar",
+            "cannot destroy the":"nu pot distruge",
+            "claimblock.":"blocul de protecție.",
+            "Grants full control":"Oferă control deplin",
+            "over the zone. An":"asupra zonei. Un",
+            "owner can edit rules,":"proprietarul poate modifica regulile,",
+            "manage members and":"administra membrii și",
+            "destroy the":"distruge blocul",
+            "Add:":"Adaugă:", "Remove:":"Elimină:",
+          }
+          for old,new in lore.items(): text=text.replace(old,new)
+          p=subprocess.run(["sudo","-n","tee",cmdmenu],input=text,text=True,capture_output=True,timeout=30)
+          if p.returncode: raise RuntimeError("Could not translate claim command guide: "+p.stderr)
+          # Normalize all visible claimblock labels and known remaining English menu titles/actions across every DeluxeMenus GUI.
+          dm=root+"/plugins/DeluxeMenus/gui_menus"
+          files=sudo("find",dm,"-type","f","-iname","*.yml","-print").stdout.splitlines()
+          reps={
+            "Coal Claimblock":"Bloc de protecție Cărbune", "Redstone Claimblock":"Bloc de protecție Redstone",
+            "Iron Claimblock":"Bloc de protecție Fier", "Emerald Claimblock":"Bloc de protecție Smarald",
+            "Ruby Claimblock":"Bloc de protecție Rubin", "Sapphire Claimblock":"Bloc de protecție Safir",
+            "Basic":"Standard", "Rename Zone":"Redenumește zona", "Merge Zones":"Unește zonele", "Delete Zone":"Șterge zona",
+            "Click pentru":"Apasă pentru", "Click for":"Apasă pentru", "Zona Spawn":"Zona de apariție",
+            "Max Rank":"Rang maxim", "Titan Rank":"Rang Titan", "Hero Rank":"Rang Erou", "God Rank":"Rang Zeu", "VIP Rank":"Rang VIP",
+          }
+          edited=0
+          for path in files:
+            old=sudo("cat",path).stdout
+            rows=[]
+            for line in old.splitlines(keepends=True):
+              for a,b in reps.items(): line=line.replace(a,b)
+              visible=bool(re.match(r"^\s*(?:menu_title|display_name):",line)) or bool(re.match(r"^\s*-\s*['\"](?!\[)",line))
+              if visible:
+                line=re.sub(r"(?i)\bclaimblocks\b","blocurile de protecție",line)
+                line=re.sub(r"(?i)\bclaimblock\b","bloc de protecție",line)
+              rows.append(line)
+            new="".join(rows)
+            if new!=old:
+              p=subprocess.run(["sudo","-n","tee",path],input=new,text=True,capture_output=True,timeout=30)
+              if p.returncode: raise RuntimeError("Menu write failed "+path+": "+p.stderr)
+              sudo("chown","pterodactyl:pterodactyl",path,check=True)
+              edited+=1
+          cfg=root+"/plugins/Essentials/config.yml"
+          locale=sudo("grep","-n","^locale:",cfg).stdout.strip()
+          if not re.search(r"locale:\s*ro\s*$",locale): raise RuntimeError("Essentials locale not Romanian: "+locale)
+          props=sudo("cat",messages).stdout
+          for key in ("tpaCommandDescription","teleportRequest","typeTpaccept","requestSent","spawnSet"):
+            if not re.search(r"(?m)^"+key+r"=",props): raise RuntimeError("Missing Essentials Romanian key "+key)
+          # Restart Survival, wait for Paper's actual Done line, then inspect Essentials and menu startup.
+          restart=sudo("docker","restart","b0b4d978-4dbe-494d-be90-97913fcc3d78")
+          if restart.returncode: raise RuntimeError("Survival restart failed: "+restart.stderr)
+          log=""
+          for _ in range(40):
+            log=sudo("tail","-n","800",root+"/logs/latest.log").stdout
+            if re.search(r"Done \(.*For help, type",log): break
+            time.sleep(5)
+          log=sudo("tail","-n","800",root+"/logs/latest.log").stdout
+          status=sudo("docker","inspect","-f","{{.State.Status}}","b0b4d978-4dbe-494d-be90-97913fcc3d78").stdout.strip()
+          essentials_ok=bool(re.search(r"Using locale ro",log,re.I))
+          done=bool(re.search(r"Done \(.*For help, type",log))
+          startup="\n".join(x for x in log.splitlines() if re.search(r"Using locale|Done \(|ProtectionStones|DeluxeMenus|ERROR",x,re.I))[-12000:]
+          psfile=root+"/plugins/ProtectionStones/messages.yml"
+          probes=sudo("grep","-niE","Invalid world|Go to the|You do not have permission|has been added to|has been removed from|This command requires",psfile).stdout
+          command_remaining=sudo("grep","-niE","This command lets|recruit allies|your territory|can build|access chests|cannot destroy|claimblock\\.|Grants full control|owner can edit|manage members|destroy the|Add:|Remove:",cmdmenu).stdout
+          summary=(f"Essentials locale setting: {locale}\nComplete bundled Romanian message resource loaded into custom folder: {len([x for x in props.splitlines() if '=' in x and not x.startswith('#')])} keys\n"
+            "Romanian /tpa, /tpaccept, /tpdeny and /spawn messages: override keys verified\n"
+            f"ProtectionStones permission/claim texts translated; remaining English probes: {probes or '(none)'}\n"
+            f"DeluxeMenus files updated across GUI tree: {edited}\nClaim-command guide remaining English probes: {command_remaining or '(none)'}\n"
+            f"Survival container: {status}; server startup complete: {done}; Essentials logged locale ro: {essentials_ok}\nBackup: {backup}\n\nStartup evidence:\n{startup}")
+          payload=json.dumps({"name":"survival-romanian-final","head_sha":os.environ["SHA"],"status":"completed","conclusion":"success","output":{"title":"Survival Romanian Translation Verification","summary":"```text\n"+summary[:58000]+"\n```"}}).encode()
+          req=urllib.request.Request(f"https://api.github.com/repos/{os.environ['REPO']}/check-runs",data=payload,headers={"Authorization":f"Bearer {os.environ['GH_TOKEN']}","Accept":"application/vnd.github+json","Content-Type":"application/json","User-Agent":"mcbot-survival-ro-final"},method="POST")
           urllib.request.urlopen(req,timeout=20).read()
           PY

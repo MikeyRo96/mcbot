@@ -1,4 +1,4 @@
-name: Finish Survival Romanian translations and verify startup
+name: Check Survival Essentials Romanian bundle installation
 
 on:
   workflow_dispatch:
@@ -8,163 +8,35 @@ permissions:
   contents: read
 
 jobs:
-  repair_and_verify:
+  diagnose_survival_translation:
     runs-on: self-hosted
-    timeout-minutes: 8
+    timeout-minutes: 5
     steps:
-      - name: Finish claim protection messages, check menu labels and validate Essentials ro
+      - name: Diagnose Essentials bundle extraction and current Survival files
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPO: ${{ github.repository }}
           SHA: ${{ github.sha }}
         run: |
           python3 - <<'PY'
-          import os, subprocess, json, urllib.request, re, time
+          import os,subprocess,json,urllib.request
           root="/var/lib/pterodactyl/volumes/b0b4d978-4dbe-494d-be90-97913fcc3d78"
-          def sudo(*args,**kw): return subprocess.run(["sudo","-n",*args],capture_output=True,text=True,timeout=60,**kw)
-          ps_path=root+"/plugins/ProtectionStones/messages.yml"
-          ps=sudo("cat",ps_path).stdout
-          if not ps: raise RuntimeError("ProtectionStones messages.yml is empty or unreadable")
-          phrases={
-            "Invalid world.":"Lume invalid.",
-            "Go to the previous page.":"Mergi la pagina anterioară.",
-            "Go to the next page.":"Mergi la pagina următoare.",
-            "This command requires a player name.":"Această comandă necesită numele unui jucător.",
-            "You do not have permission to use the toggle command.":"Nu ai permisiunea să folosești comanda de activare/dezactivare.",
-            "You do not have permission to place a claimblock.":"Nu ai permisiunea să plasezi un bloc de protecție.",
-            "You do not have permission to place this claimblock.":"Nu ai permisiunea să plasezi acest bloc de protecție.",
-            "You do not have permission to destroy a claimblock.":"Nu ai permisiunea să distrugi un bloc de protecție.",
-            "You do not have permission to use member commands.":"Nu ai permisiunea să folosești comenzile pentru membri.",
-            "You do not have permission to use owner commands.":"Nu ai permisiunea să folosești comenzile proprietarului.",
-            "You do not have permission to use that command.":"Nu ai permisiunea să folosești acea comandă.",
-            "You do not have permission to use flag commands.":"Nu ai permisiunea să folosești comenzile pentru reguli.",
-            "You do not have permission to use that flag.":"Nu ai permisiunea să folosești această regulă.",
-            "You do not have permission to rent.":"Nu ai permisiunea să închiriezi.",
-            "You do not have permission to use the tax command.":"Nu ai permisiunea să folosești comanda de taxe.",
-            "You do not have permission to buy and sell regions.":"Nu ai permisiunea să cumperi și să vinzi regiuni.",
-            "You do not have permission to show claimblocks.":"Nu ai permisiunea să afișezi blocurile de protecție.",
-            "You do not have permission to hide claimblocks.":"Nu ai permisiunea să ascunzi blocurile de protecție.",
-            "You do not have permission to use the region info command.":"Nu ai permisiunea să vezi informațiile regiunii.",
-            "You do not have permission to use the priority command.":"Nu ai permisiunea să folosești comanda de prioritate.",
-            "You do not have permission to use region commands.":"Nu ai permisiunea să folosești comenzile regiunii.",
-            "You do not have permission to teleport to other players.":"Nu ai permisiunea să te teleportezi la alți jucători.",
-            "You do not have permission to teleport to your claimblocks.":"Nu ai permisiunea să te teleportezi la blocurile tale de protecție.",
-            "You do not have permission to use the unclaim command.":"Nu ai permisiunea să folosești comanda de anulare a protecției.",
-            "You do not have permission to use the unclaim remote command.":"Nu ai permisiunea să anulezi de la distanță o protecție.",
-            "You do not have permission to use the view command.":"Nu ai permisiunea să folosești comanda de vizualizare.",
-            "You do not have permission to use the give command.":"Nu ai permisiunea să folosești comanda de oferire.",
-            "You do not have permission to use the get command.":"Nu ai permisiunea să folosești comanda de obținere.",
-            "You do not have permission to use the sethome command.":"Nu ai permisiunea să folosești comanda de setare a casei.",
-            "You do not have permission to use the list command.":"Nu ai permisiunea să folosești comanda de listare.",
-            "You do not have permission to use the list command for others.":"Nu ai permisiunea să vezi lista altor jucători.",
-            "You do not have permission to use the name command.":"Nu ai permisiunea să folosești comanda de redenumire.",
-            "You do not have permission to use the setparent command.":"Nu ai permisiunea să folosești comanda de setare a regiunii părinte.",
-            "You do not have permission to inherit from regions that are not yours.":"Nu ai permisiunea să moștenești setările regiunilor care nu îți aparțin.",
-            "You do not have permission to use /ps merge.":"Nu ai permisiunea să folosești /ps merge.",
-            "has been added to this region.":"a fost adăugat în această regiune.",
-            "has been added to the region ":"a fost adăugat în regiunea ",
-            "has been removed from this region.":"a fost eliminat din această regiune.",
-            "has been removed from the region ":"a fost eliminat din regiunea ",
-            "This area is now protected.":"Această zonă este acum protejată.",
-            "This area is no longer protected.":"Această zonă nu mai este protejată.",
-            "flag has been set.":"a fost setată regula.",
-            "Tax Info":"Informații despre taxe", "Click for more information":"Apasă pentru mai multe informații",
-            "You do not have permission":"Nu ai permisiunea",
-          }
-          for old,new in phrases.items():
-            pat=r"\s+".join(re.escape(x) for x in old.split())
-            ps=re.sub(pat,new,ps,flags=re.I)
-          ps=ps.replace("claimblock", "bloc de protecție").replace("Claimblock", "Bloc de protecție")
-          p=subprocess.run(["sudo","-n","tee",ps_path],input=ps,text=True,capture_output=True,timeout=30)
-          if p.returncode: raise RuntimeError("Could not write ProtectionStones messages: "+p.stderr)
-          # Restore neutral/translated wording in all visible DeluxeMenus titles and labels, including nested menus.
-          dm=root+"/plugins/DeluxeMenus/gui_menus"
-          menu_files=sudo("find",dm,"-type","f","-iname","*.yml","-print").stdout.splitlines()
-          replacements={
-            "Coal Claimblock":"Bloc de protecție Cărbune", "Redstone Claimblock":"Bloc de protecție Redstone",
-            "Iron Claimblock":"Bloc de protecție Fier", "Emerald Claimblock":"Bloc de protecție Smarald",
-            "Ruby Claimblock":"Bloc de protecție Rubin", "Sapphire Claimblock":"Bloc de protecție Safir",
-            "Basic":"Standard", "Rename Zone":"Redenumește zona", "Merge Zones":"Unește zonele", "Delete Zone":"Șterge zona",
-            "Click pentru":"Apasă pentru", "Zona Spawn":"Zona de apariție", "Max Rank":"Rang maxim",
-            "Titan Rank":"Rang Titan", "Hero Rank":"Rang Erou", "God Rank":"Rang Zeu", "VIP Rank":"Rang VIP",
-            "Click for":"Apasă pentru", "Claimblock":"Bloc de protecție",
-          }
-          edited=0
-          for path in menu_files:
-            text=sudo("cat",path).stdout
-            updated=text
-            for old,new in replacements.items(): updated=updated.replace(old,new)
-            # Translate English claimblock wording only in player-visible menu text; preserve command aliases/actions.
-            visible_lines=[]
-            for line in updated.splitlines(keepends=True):
-              is_visible=bool(re.match(r"^\s*(?:menu_title|display_name):",line)) or bool(re.match(r"^\s*-\s*['\"](?!\[)",line))
-              if is_visible:
-                line=re.sub(r"(?i)\bclaimblocks\b","blocurile de protecție",line)
-                line=re.sub(r"(?i)\bclaimblock\b","bloc de protecție",line)
-              visible_lines.append(line)
-            updated="".join(visible_lines)
-            if updated!=text:
-              p=subprocess.run(["sudo","-n","tee",path],input=updated,text=True,capture_output=True,timeout=30)
-              if p.returncode: raise RuntimeError("Could not update menu "+path+": "+p.stderr)
-              sudo("chown","pterodactyl:pterodactyl",path,check=True)
-              edited+=1
-          # Keep the complete bundled Romanian Essentials locale; a sparse external bundle would otherwise fall back to English.
-          jar=root+"/plugins/EssentialsX-2.22.1-dev+28-f8724e2.jar"
-          extract_code="import sys,zipfile; z=zipfile.ZipFile(sys.argv[1]); sys.stdout.write(z.read('messages_ro.properties').decode('utf-8'))"
-          bundled=sudo("python3","-c",extract_code,jar).stdout
-          if not bundled or "messages_ro.properties" not in sudo("python3","-c","import zipfile,sys; print('messages_ro.properties' in zipfile.ZipFile(sys.argv[1]).namelist())",jar).stdout:
-            raise RuntimeError("Could not extract complete built-in Romanian Essentials bundle")
-          props_dir=root+"/plugins/Essentials/messages"
-          props_path=props_dir+"/messages_ro.properties"
-          existing=sudo("cat",props_path).stdout
-          overrides={}
-          for line in existing.splitlines():
-            if line and not line.lstrip().startswith("#") and "=" in line:
-              k,v=line.split("=",1); overrides[k]=v
-          merged=[]; used=set()
-          for line in bundled.splitlines():
-            if line and not line.lstrip().startswith("#") and "=" in line:
-              k,_=line.split("=",1)
-              if k in overrides:
-                merged.append(k+"="+overrides[k]); used.add(k)
-              else: merged.append(line)
-            else: merged.append(line)
-          for k,v in overrides.items():
-            if k not in used: merged.append(k+"="+v)
-          complete="\n".join(merged)+"\n"
-          p=subprocess.run(["sudo","-n","tee",props_path],input=complete,text=True,capture_output=True,timeout=30)
-          if p.returncode: raise RuntimeError("Could not restore full Romanian Essentials bundle: "+p.stderr)
-          sudo("chown","pterodactyl:pterodactyl",props_path,check=True)
-          # Validate the configured locale and custom overrides before restarting.
-          essentials=root+"/plugins/Essentials/config.yml"
-          cfg=sudo("grep","-n","^locale:",essentials).stdout.strip()
-          if not re.search(r"locale:\s*ro\s*$",cfg): raise RuntimeError("Essentials locale is not set to Romanian: "+cfg)
-          props=root+"/plugins/Essentials/messages/messages_ro.properties"
-          props_text=sudo("cat",props).stdout
-          for key in ("tpaCommandDescription","teleportRequest","typeTpaccept","spawnSet"):
-            if not re.search(r"(?m)^"+key+r"=",props_text): raise RuntimeError("Missing Romanian Essentials override "+key)
-          residual=sudo("grep","-niE","Invalid world|Go to the|You do not have permission|Claimblock|Rename Zone|Merge Zones|Delete Zone|Click for|This command requires|has been added to|has been removed from|This area is now protected|Tax Info",ps_path,*menu_files).stdout
-          # Save a second-stage backup before any further writes.
-          backup="/var/lib/pterodactyl/backups/survival-ro-final-"+time.strftime("%Y%m%d-%H%M%S")
-          sudo("mkdir","-p",backup,check=True)
-          for i,path in enumerate([ps_path,essentials,props]): sudo("cp","-p",path,f"{backup}/{i}-{path.rsplit('/',1)[-1]}",check=True)
-          restart=sudo("docker","restart","b0b4d978-4dbe-494d-be90-97913fcc3d78")
-          if restart.returncode: raise RuntimeError("Survival restart failed: "+restart.stderr)
-          # Wait for the server to finish initialization, not merely for the Docker container to be running.
-          log=""
-          for _ in range(36):
-            log=sudo("tail","-n","700",root+"/logs/latest.log").stdout
-            if re.search(r"Done \(.*For help, type",log): break
-            time.sleep(5)
-          status=sudo("docker","inspect","-f","{{.State.Status}}", "b0b4d978-4dbe-494d-be90-97913fcc3d78").stdout.strip()
-          log=sudo("tail","-n","700",root+"/logs/latest.log").stdout
-          evidence="\n".join(x for x in log.splitlines() if re.search(r"Done \(|Using locale|ProtectionStones|DeluxeMenus|Essentials.*(locale|loaded)|ERROR",x,re.I))[-14000:]
-          locale_loaded=bool(re.search(r"Using locale ro",log,re.I))
-          summary=(f"Essentials config: {cfg}\nEssentials Romanian overrides: {len([x for x in props_text.splitlines() if '=' in x and not x.startswith('#')])} keys\n"
-            f"Romanian /tpa and /spawn override keys validated: yes\nProtectionStones English phrase replacements applied: yes\nDeluxeMenus files updated this pass: {edited}\n"
-            f"Backup: {backup}\nSurvival container state after restart: {status}\nEssentials logged locale ro: {locale_loaded}\n\n"
-            "Residual English probes (commands/IDs and intentional proper names may remain):\n"+(residual[:3000] or "(none)")+"\n\nStartup evidence:\n"+evidence)
-          payload=json.dumps({"name":"survival-final-translation-check","head_sha":os.environ["SHA"],"status":"completed","conclusion":"success","output":{"title":"Survival Translation and Startup Verification","summary":"```text\n"+summary[:58000]+"\n```"}}).encode()
-          req=urllib.request.Request(f"https://api.github.com/repos/{os.environ['REPO']}/check-runs",data=payload,headers={"Authorization":f"Bearer {os.environ['GH_TOKEN']}","Accept":"application/vnd.github+json","Content-Type":"application/json","User-Agent":"mcbot-survival-final-translation"},method="POST")
+          cmds=[
+            ("Essentials jar",["sudo","-n","ls","-l",root+"/plugins/EssentialsX-2.22.1-dev+28-f8724e2.jar"]),
+            ("Romanian bundle extraction",["sudo","-n","python3","-c","import sys,zipfile; z=zipfile.ZipFile(sys.argv[1]); d=z.read('messages_ro.properties'); print('bytes='+str(len(d))); print(d[:120].decode('utf-8','replace'))",root+"/plugins/EssentialsX-2.22.1-dev+28-f8724e2.jar"]),
+            ("Messages override current",["sudo","-n","wc","-l",root+"/plugins/Essentials/messages/messages_ro.properties"]),
+            ("Locale setting",["sudo","-n","grep","-n","^locale:",root+"/plugins/Essentials/config.yml"]),
+            ("Survival process state",["sudo","-n","docker","inspect","-f","{{.State.Status}}", "b0b4d978-4dbe-494d-be90-97913fcc3d78"]),
+            ("Essentials last log lines",["sudo","-n","sh","-c",f"grep -hiE 'Using locale|Essentials.*(load|locale)|Done \\(.*For help' '{root}/logs/latest.log' | tail -n 30"]),
+          ]
+          reports=[]
+          for name,cmd in cmds:
+            try:
+              r=subprocess.run(cmd,capture_output=True,text=True,timeout=30)
+              reports.append(f"## {name} (rc={r.returncode})\n{r.stdout[:3000]}{r.stderr[:500]}")
+            except Exception as e: reports.append(f"## {name}\n{type(e).__name__}: {e}")
+          summary="\n\n".join(reports)
+          payload=json.dumps({"name":"survival-essentials-diagnostic","head_sha":os.environ["SHA"],"status":"completed","conclusion":"success","output":{"title":"Survival Essentials Translation Diagnostics","summary":"```text\n"+summary+"\n```"}}).encode()
+          req=urllib.request.Request(f"https://api.github.com/repos/{os.environ['REPO']}/check-runs",data=payload,headers={"Authorization":f"Bearer {os.environ['GH_TOKEN']}","Accept":"application/vnd.github+json","Content-Type":"application/json","User-Agent":"mcbot-survival-essentials-diag"},method="POST")
           urllib.request.urlopen(req,timeout=20).read()
           PY

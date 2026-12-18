@@ -26,18 +26,17 @@ jobs:
           sections=[]
           jars=run("find",root+"/plugins","-maxdepth","4","-type","f","-iname","*.jar","-printf","%P\\n")
           sections.append("## Installed plugin jars\n"+jars.stdout[:9000])
-          files=run("find",root+"/plugins","-type","f","\\(","-iname","*.yml","-o","-iname","*.yaml","-o","-iname","*.properties","-o","-iname","*.json","\\)","-not","-path","*/data/*","-not","-path","*/playerdata/*","-not","-path","*/database/*","-printf","%P\\n")
-          filelist=files.stdout.splitlines()
-          sections.append("## Candidate language/menu/config files\n"+"\n".join(f for f in filelist if re.search(r"menu|gui|lang|locale|message|claim|protect|essentials|spawn|warp|tpa",f,re.I))[:16000])
-          # Sample likely user-visible strings in menus and locale/message files only.
-          rx=re.compile(r"(?i)(click here|to teleport|teleport|accept|deny|claim|protection|protect|your home|home set|spawn|invite|warp|successfully|you have|not enough|no permission|purchase|buy item|next page|previous page|page [0-9]|welcome|leaderboard|return|back|cancel|confirm|close|settings|island|quest|shop|sell|price|level|balance|command|already|not found|doesn't|cannot|can't|please|item|player)")
-          picked=[f for f in filelist if re.search(r"menu|gui|lang|locale|message|claim|protect|essentials",f,re.I)]
+          allfiles=run("find",root+"/plugins","-type","f","-printf","%P\\n").stdout.splitlines()
+          filelist=[f for f in allfiles if f.lower().endswith((".yml",".yaml",".properties",".json")) and not re.search(r"(^|/)(database|playerdata|cache|libraries)/",f,re.I)]
+          relevant=[f for f in filelist if re.search(r"menu|gui|lang|locale|message|claim|protect|essentials|spawn|warp|tpa|deluxemenus|protectionstones",f,re.I)]
+          sections.append("## Candidate language/menu/config files\n"+"\n".join(relevant[:300])[:16000])
           out=[]
-          for rel in picked[:160]:
+          for rel in relevant[:180]:
               if not rel.lower().endswith((".yml",".yaml",".properties")): continue
-              r=run("sh","-c",f"grep -nEi 'click here|to teleport|teleport|accept|deny|claim|protection|protect|your home|home set|spawn|invite|warp|successfully|you have|not enough|no permission|purchase|buy item|next page|previous page|welcome|leaderboard|return|back|cancel|confirm|close|settings|quest|shop|sell|price|level|balance|already|not found|doesn.t|cannot|can.t|please|item|player' '/var/lib/pterodactyl/volumes/b0b4d978-4dbe-494d-be90-97913fcc3d78/plugins/{rel}' 2>/dev/null | head -n 7")
+              path=root+"/plugins/"+rel
+              r=run("sh","-c",f"grep -nEi 'click here|to teleport|teleport|accept|deny|claim|protection|protect|your home|home set|spawn|invite|warp|successfully|you have|not enough|no permission|purchase|buy item|next page|previous page|welcome|leaderboard|return|back|cancel|confirm|close|settings|quest|shop|sell|price|level|balance|already|not found|doesn.t|cannot|can.t|please|item|player' '{path}' 2>/dev/null | head -n 6")
               if r.stdout.strip(): out.append("### "+rel+"\n"+r.stdout.strip())
-          sections.append("## English user-facing candidates (sample, max 7 lines/file)\n"+"\n".join(out)[:26000])
+          sections.append("## English user-facing candidates (sample, max 6 lines/file)\n"+"\n".join(out)[:26000])
           log=run("tail","-n","220",root+"/logs/latest.log").stdout
           sections.append("## Recent startup errors / language notices\n"+"\n".join(x for x in log.splitlines() if re.search(r"error|warn|language|locale|claim|essentials|spawn|tpa|plugin",x,re.I))[-10000:])
           summary="\n\n".join(sections)[:58000]

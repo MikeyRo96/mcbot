@@ -1,4 +1,4 @@
-name: Check OneBlock Log for /ob Execution
+name: Inspect BentoBox & AOneBlock in OneBlock Log
 
 on:
   push:
@@ -11,11 +11,11 @@ permissions:
   contents: read
 
 jobs:
-  ob_exec_log:
+  bentobox_diag:
     runs-on: self-hosted
     timeout-minutes: 5
     steps:
-      - name: Tail OneBlock latest.log for /ob
+      - name: Grep BentoBox and AOneBlock in OneBlock latest.log
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPO: ${{ github.repository }}
@@ -25,15 +25,18 @@ jobs:
           import os, subprocess, json, urllib.request
 
           OB_LOG = "/var/lib/pterodactyl/volumes/12962e8c-2b72-4100-85a4-eea0b44d5b70/logs/latest.log"
-          out = subprocess.run(["sudo", "-n", "tail", "-n", "25", OB_LOG], capture_output=True, text=True).stdout.strip()
+          out = subprocess.run(
+              ["sudo", "-n", "grep", "-iE", "bentobox|aoneblock", OB_LOG],
+              capture_output=True, text=True
+          ).stdout.strip()
 
           payload = json.dumps({
-              "name": "ob-exec-log",
+              "name": "ob-bentobox-diag",
               "head_sha": os.environ["SHA"],
               "status": "completed",
               "conclusion": "success",
               "output": {
-                  "title": "OneBlock /ob Execution Log",
+                  "title": "BentoBox & AOneBlock Log",
                   "summary": "```text\n" + out[:60000] + "\n```"
               }
           }).encode("utf-8")
@@ -45,7 +48,7 @@ jobs:
                   "Authorization": f"Bearer {os.environ['GH_TOKEN']}",
                   "Accept": "application/vnd.github+json",
                   "Content-Type": "application/json",
-                  "User-Agent": "mcbot-obexec"
+                  "User-Agent": "mcbot-bb"
               },
               method="POST"
           )

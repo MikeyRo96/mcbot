@@ -28,6 +28,7 @@ jobs:
             ("Locale setting",["sudo","-n","grep","-n","^locale:",root+"/plugins/Essentials/config.yml"]),
             ("Survival process state",["sudo","-n","docker","inspect","-f","{{.State.Status}}", "b0b4d978-4dbe-494d-be90-97913fcc3d78"]),
             ("Essentials last log lines",["sudo","-n","sh","-c",f"grep -hiE 'Using locale|Essentials.*(load|locale)|Done \\(.*For help' '{root}/logs/latest.log' | tail -n 30"]),
+            ("Claim protection command-menu context",["sudo","-n","grep","-ni","-B","3","-A","3","claimblock",root+"/plugins/DeluxeMenus/gui_menus/claimblocks/claimblocks_commands.yml"]),
           ]
           reports=[]
           for name,cmd in cmds:

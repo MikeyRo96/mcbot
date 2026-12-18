@@ -22,7 +22,7 @@ jobs:
           import os,subprocess,json,urllib.request
           root="/var/lib/pterodactyl/volumes/b0b4d978-4dbe-494d-be90-97913fcc3d78"
           cmds=[
-            ("Claim guide lines",["sudo","-n","sed","-n","65,180p",root+"/plugins/DeluxeMenus/gui_menus/claimblocks/claimblocks_commands.yml"]),
+            ("Claim guide lower section",["sudo","-n","sed","-n","170,260p",root+"/plugins/DeluxeMenus/gui_menus/claimblocks/claimblocks_commands.yml"]),
             ("Remaining likely English phrases",["sudo","-n","grep","-niE","your|territory|zone|claimblock|owner|members|command|click|remove|add|home|protect|invite|can build|destroy|control|rules|whenever|want",root+"/plugins/DeluxeMenus/gui_menus/claimblocks/claimblocks_commands.yml"]),
             ("Survival startup locale and readiness",["sudo","-n","sh","-c",f"grep -E 'Using locale ro|Done \\(.*For help' '{root}/logs/latest.log' | tail -n 5"]),
           ]

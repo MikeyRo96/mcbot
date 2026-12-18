@@ -1,4 +1,4 @@
-name: Audit Survival plugin translations
+name: Inspect Survival menus, claims, Essentials messages and locales
 
 on:
   workflow_dispatch:
@@ -8,11 +8,11 @@ permissions:
   contents: read
 
 jobs:
-  audit_survival:
+  inspect_survival_user_text:
     runs-on: self-hosted
     timeout-minutes: 5
     steps:
-      - name: Inventory Survival plugins, menus, locales, and teleport/claim text
+      - name: Read Survival menu text and translation settings without changing server files
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPO: ${{ github.repository }}
@@ -20,27 +20,47 @@ jobs:
         run: |
           python3 - <<'PY'
           import os, subprocess, json, urllib.request, re
-          root = "/var/lib/pterodactyl/volumes/b0b4d978-4dbe-494d-be90-97913fcc3d78"
-          def run(*args):
-              return subprocess.run(["sudo", "-n", *args], capture_output=True, text=True, timeout=40)
+          root="/var/lib/pterodactyl/volumes/b0b4d978-4dbe-494d-be90-97913fcc3d78"
+          def sudo(*args): return subprocess.run(["sudo","-n",*args],capture_output=True,text=True,timeout=30)
           sections=[]
-          jars=run("find",root+"/plugins","-maxdepth","4","-type","f","-iname","*.jar","-printf","%P\\n")
-          sections.append("## Installed plugin jars\n"+jars.stdout[:9000])
-          allfiles=run("find",root+"/plugins","-type","f","-printf","%P\\n").stdout.splitlines()
-          filelist=[f for f in allfiles if f.lower().endswith((".yml",".yaml",".properties",".json")) and not re.search(r"(^|/)(database|playerdata|cache|libraries)/",f,re.I)]
-          relevant=[f for f in filelist if re.search(r"menu|gui|lang|locale|message|claim|protect|essentials|spawn|warp|tpa|deluxemenus|protectionstones",f,re.I)]
-          sections.append("## Candidate language/menu/config files\n"+"\n".join(relevant[:300])[:16000])
-          out=[]
-          for rel in relevant[:180]:
-              if not rel.lower().endswith((".yml",".yaml",".properties")): continue
-              path=root+"/plugins/"+rel
-              r=run("sh","-c",f"grep -nEi 'click here|to teleport|teleport|accept|deny|claim|protection|protect|your home|home set|spawn|invite|warp|successfully|you have|not enough|no permission|purchase|buy item|next page|previous page|welcome|leaderboard|return|back|cancel|confirm|close|settings|quest|shop|sell|price|level|balance|already|not found|doesn.t|cannot|can.t|please|item|player' '{path}' 2>/dev/null | head -n 6")
-              if r.stdout.strip(): out.append("### "+rel+"\n"+r.stdout.strip())
-          sections.append("## English user-facing candidates (sample, max 6 lines/file)\n"+"\n".join(out)[:26000])
-          log=run("tail","-n","220",root+"/logs/latest.log").stdout
-          sections.append("## Recent startup errors / language notices\n"+"\n".join(x for x in log.splitlines() if re.search(r"error|warn|language|locale|claim|essentials|spawn|tpa|plugin",x,re.I))[-10000:])
+          targets=[
+            "DeluxeMenus/gui_menus/claimblocks/claimblocks_menu.yml",
+            "DeluxeMenus/gui_menus/claimblocks/claimblocks_vips.yml",
+            "DeluxeMenus/gui_menus/claimblocks/claimblocks_default.yml",
+            "DeluxeMenus/gui_menus/claimblocks/claimblocks_commands.yml",
+            "ProtectionStones/messages.yml",
+            "Essentials/config.yml",
+            "EssentialsSpawn/config.yml",
+            "CommandWhitelist/config.yml",
+          ]
+          for rel in targets:
+            r=sudo("cat",root+"/plugins/"+rel)
+            text=r.stdout
+            if rel.endswith("Essentials/config.yml"):
+              text="\n".join(line for line in text.splitlines() if re.search(r"locale|tpa|spawn|language|message",line,re.I))
+            elif rel.endswith("CommandWhitelist/config.yml"):
+              text="\n".join(text.splitlines()[:100])
+            sections.append("## "+rel+"\n"+(text[:7000] if text else f"(missing or unreadable: {r.stderr[:150]})"))
+          # Find key menu/display lines in all non-job, non-example Survival DeluxeMenus menus.
+          listed=sudo("find",root+"/plugins/DeluxeMenus/gui_menus","-maxdepth","2","-type","f","-iname","*.yml","-printf","%P\\n").stdout.splitlines()
+          wanted=[f for f in listed if "/jobs/" not in f and "original" not in f.lower()]
+          english=re.compile(r"(?i)\b(click|open|close|back|next|previous|return|teleport|spawn|home|warp|claim|protect|protection|block|invite|deny|accept|buy|purchase|sell|price|balance|level|rank|reward|quest|guide|settings|profile|menu|page|upgrade|view|your|you|have|need|not|cannot|already|success|failed|error|choose|select|travel|survival|combat|economy|progress|statistics|store|shop|set|edit|delete|remove|enable|disable)\b")
+          found=[]
+          for rel in wanted:
+            r=sudo("sh","-c",f"grep -nE '^[[:space:]]*(title|display_name|lore|-[[:space:]]*[^#]|open_command|command):|[A-Za-z]{4,} [A-Za-z]{3,}' '{root}/plugins/DeluxeMenus/gui_menus/{rel}' 2>/dev/null")
+            rows=[]
+            for line in r.stdout.splitlines():
+              if line.lstrip().startswith("#"): continue
+              if english.search(line): rows.append(line)
+            if rows: found.append("### "+rel+"\n"+"\n".join(rows[:8]))
+          sections.append("## English-looking lines in player-facing DeluxeMenus menus (max 8/file)\n"+"\n".join(found)[:23000])
+          # Extract Essentials Romanian localization bundle names and sample TPA/spawn messages from jar.
+          jar=root+"/plugins/EssentialsX-2.22.1-dev+28-f8724e2.jar"
+          py="import zipfile,sys,re; z=zipfile.ZipFile(sys.argv[1]); names=[n for n in z.namelist() if re.search(r'messages_(ro|en)([-_A-Za-z]*)?\\.properties$',n,re.I)]; print('Bundles:', '\\n'.join(names));\nfor n in names:\n data=z.read(n).decode('utf-8','replace').splitlines(); hits=[x for x in data if re.search(r'tpa|spawn|teleport|request|accept|deny',x,re.I) and not x.lstrip().startswith('#')]; print('\\n##',n); print('\\n'.join(hits[:45]))"
+          r=sudo("python3","-c",py,jar)
+          sections.append("## Essentials bundled language support for /tpa and /spawn\n"+(r.stdout[:9000] or r.stderr[:1000]))
           summary="\n\n".join(sections)[:58000]
-          payload=json.dumps({"name":"survival-translation-audit","head_sha":os.environ["SHA"],"status":"completed","conclusion":"success","output":{"title":"Survival Translation Audit","summary":"```text\n"+summary+"\n```"}}).encode()
-          req=urllib.request.Request(f"https://api.github.com/repos/{os.environ['REPO']}/check-runs",data=payload,headers={"Authorization":f"Bearer {os.environ['GH_TOKEN']}","Accept":"application/vnd.github+json","Content-Type":"application/json","User-Agent":"mcbot-survival-audit"},method="POST")
+          payload=json.dumps({"name":"survival-focused-text","head_sha":os.environ["SHA"],"status":"completed","conclusion":"success","output":{"title":"Survival Menu and Teleport Text Inspection","summary":"```text\n"+summary+"\n```"}}).encode()
+          req=urllib.request.Request(f"https://api.github.com/repos/{os.environ['REPO']}/check-runs",data=payload,headers={"Authorization":f"Bearer {os.environ['GH_TOKEN']}","Accept":"application/vnd.github+json","Content-Type":"application/json","User-Agent":"mcbot-survival-focused"},method="POST")
           urllib.request.urlopen(req,timeout=20).read()
           PY

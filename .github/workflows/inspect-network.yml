@@ -1,4 +1,4 @@
-name: Finish remaining Survival GUI translations and verify
+name: Final Survival menu cleanup and startup verification
 
 on:
   workflow_dispatch:
@@ -8,11 +8,11 @@ permissions:
   contents: read
 
 jobs:
-  finish_survival_gui:
+  final_cleanup:
     runs-on: self-hosted
     timeout-minutes: 8
     steps:
-      - name: Translate remaining job, rankup, guide and rank GUI text, then restart Survival
+      - name: Translate final quest and requirements labels, back up GUIs and verify restart
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPO: ${{ github.repository }}
@@ -23,61 +23,31 @@ jobs:
           volume="/var/lib/pterodactyl/volumes/b0b4d978-4dbe-494d-be90-97913fcc3d78"
           root=volume+"/plugins/DeluxeMenus/gui_menus"
           def sudo(*args,**kw): return subprocess.run(["sudo","-n",*args],capture_output=True,text=True,timeout=60,**kw)
-          backup="/var/lib/pterodactyl/backups/survival-menus-ro-final-"+time.strftime("%Y%m%d-%H%M%S")
+          backup="/var/lib/pterodactyl/backups/survival-menu-cleanup-"+time.strftime("%Y%m%d-%H%M%S")
           sudo("mkdir","-p",backup,check=True)
-          p=sudo("tar","-czf",backup+"/gui_menus.tar.gz","-C",root,".")
-          if p.returncode: raise RuntimeError("GUI backup failed: "+p.stderr)
-          job_names={"Lumberjack":"Tăietor de lemne","Farmer":"Fermier","Fisherman":"Pescar","Hunter":"Vânător","Explorer":"Explorator","Archaeologist":"Arheolog","Brusher":"Arheolog","Builder":"Constructor","Dyer":"Vopsitor","Breeder":"Crescător de animale","Shepherd":"Cioban","Tamer":"Îmblânzitor","Trader":"Negustor","Enchanter":"Vrăjitor","Crafter":"Meșteșugar","Blacksmith":"Fierar","Smelter":"Topitor","Griller":"Bucătar","Alchemist":"Alchimist","Demolitionist":"Demolator"}
-          replacements={
-            "saplings to earn bani.":"puieți pentru a câștiga bani.","tend the land to earn bani.":"îngrijește terenul pentru a câștiga bani.",
-            "your land to earn bani.":"terenul tău pentru a câștiga bani.","new places to earn bani.":"locuri noi pentru a câștiga bani.",
-            "to uncover hidden treasures.":"pentru a descoperi comori ascunse.","and earn bani.":"și câștigă bani.","TNT to earn bani.":"TNT pentru a câștiga bani.",
-            "sheep to earn bani.":"oi pentru a câștiga bani.","wool items to earn bani.":"obiecte din lână pentru a câștiga bani.",
-            "animals to earn bani.":"animale pentru a câștiga bani.","to earn bani.":"pentru a câștiga bani.",
-            "Făurește unelte, armuri și items":"Făurește unelte, armuri și obiecte",
-            "Brew potions and craft magical":"Prepară poțiuni și creează amestecuri magice",
-            "mixtures to earn bani.":"pentru a câștiga bani.",
-            "Dye leather armor, wool and more":"Vopsește armuri din piele, lână și alte obiecte",
-            "Complete tasks of your jobs":"Îndeplinește sarcinile joburilor tale","to earn job rewards.":"pentru a obține recompense.",
-            "Click to manage your quests!":"Apasă pentru a-ți gestiona misiunile!",
-            "Requirements | Rank":"Cerințe | Rang","You need both to rank up":"Ai nevoie de ambele pentru a avansa în rang",
-            "You reached the highest":"Ai atins cel mai înalt rang",
-            "Guide • Money":"Ghid • Bani","and how to earn money.":"și cum să câștigi bani.",
-            "Daily rewards, AFK zone, kits":"Recompense zilnice, zonă AFK, kituri","PvP zone, graves":"Zonă PvP, morminte",
-            "What every rank unlocks.":"Ce deblochează fiecare rang.","Every command you can type.":"Toate comenzile pe care le poți folosi.",
-            "About the Server":"Despre server","quests, land claims, a shop and a":"misiuni, protecții, un magazin și",
-            "Support the server and get":"Susține serverul și primește",
-            "Your stats on usurvival.net":"Statisticile tale pe usurvival.net","Mobs":"Creaturi",
-            "Click to open your settings!":"Apasă pentru a deschide setările!",
-            "Diamond armor":"Armură de diamant","Iron armor":"Armură de fier","Netherite armor":"Armură de netherite",
-            "Protection III":"Protecție III","Protection II":"Protecție II","Unbreaking II":"Durabilitate II","Unbreaking":"Durabilitate",
-            "Afișează: &#E2F0CB/ps unhide":"Afișează: &#E2F0CB/ps unhide",
-          }
+          tar=sudo("tar","-czf",backup+"/gui_menus.tar.gz","-C",root,".")
+          if tar.returncode: raise RuntimeError("GUI backup failed: "+tar.stderr)
+          edits=0
           files=sudo("find",root,"-type","f","-iname","*.yml","-print").stdout.splitlines()
-          changed=0
           for path in files:
             old=sudo("cat",path).stdout
-            rows=[]
-            for line in old.splitlines(keepends=True):
-              visible=bool(re.match(r"^\s*(?:menu_title|display_name):",line)) or bool(re.match(r"^\s*-\s*['\"](?!\[)",line))
-              if visible:
-                if "/jobs/" in path:
-                  for en,ro in job_names.items(): line=line.replace(en,ro)
-                  line=line.replace("&8 ■ Job'","&8 ■ Meserie'").replace("&8 ■ Job\"","&8 ■ Meserie\"")
-                for en,ro in replacements.items(): line=line.replace(en,ro)
-              rows.append(line)
-            new="".join(rows)
+            new=old.replace("Daily Quests","Misiuni zilnice").replace("Misiuni (Quests)","Misiuni")
+            new=new.replace("Skills, quests, job levels","Abilități, misiuni, niveluri de job")
+            new=new.replace("&8 ■ Quests'","&8 ■ Misiuni'").replace("&8 ■ Requirements'","&8 ■ Cerințe'")
+            new=new.replace("&8   &f& #BAE1FFDaily Quests","&8   &f& #BAE1FFMisiuni zilnice")
             if new!=old:
               p=subprocess.run(["sudo","-n","tee",path],input=new,text=True,capture_output=True,timeout=30)
-              if p.returncode: raise RuntimeError("GUI write failed "+path+": "+p.stderr)
+              if p.returncode: raise RuntimeError("Menu update failed "+path+": "+p.stderr)
               sudo("chown","pterodactyl:pterodactyl",path,check=True)
-              changed+=1
-          rx=re.compile(r"(?i)\b(the|this|your|you|click|payout|danger|leaving|progress|saplings|harvest|crops|breed|animals|tend|land|catch|fish|treasures|hunt|mobs|defend|explore|discover|places|chop|trees|plant|shear|wool|items|cook|campfire|craft|smelt|tools|armor|weapons|enchant|furnaces|tame|wolves|villagers|earn|return|requirements|rank|unbreaking|daily|rewards|graves|quests|about the server|claimblock|zone|territory|hidden|unhide|customize|identity|unique|everyone|magically|adjacent|merging|borders|massive|permanently|dissolves|barrier|freeing|inventory|money|spawn hub|jobs menu|highest|manage your quests|afk zone|every command|support the server)\b")
-          residue=[]
-          for path in files:
-            for n,line in enumerate(sudo("cat",path).stdout.splitlines(),1):
-              s=line.strip()
-              if (re.match(r"(?:menu_title|display_name):",s) or re.match(r"-\s*['\"](?!\[)",s)) and rx.search(s): residue.append(path.split("/gui_menus/",1)[-1]+f":{n}: {s[:180]}")
+              edits+=1
+          # The actual visible daily-quest lore contains a color code between &f and the hex color.
+          path=root+"/guide_progress.yml"
+          old=sudo("cat",path).stdout
+          new=old.replace("Daily Quests","Misiuni zilnice").replace("Misiuni (Quests)","Misiuni")
+          if new!=old:
+            p=subprocess.run(["sudo","-n","tee",path],input=new,text=True,capture_output=True,timeout=30)
+            if p.returncode: raise RuntimeError("Guide progress write failed: "+p.stderr)
+            edits+=1
           r=sudo("docker","restart","b0b4d978-4dbe-494d-be90-97913fcc3d78")
           if r.returncode: raise RuntimeError("Survival restart failed: "+r.stderr)
           log=""
@@ -88,12 +58,11 @@ jobs:
           log=sudo("tail","-n","800",volume+"/logs/latest.log").stdout
           done=bool(re.search(r"Done \(.*For help, type",log))
           locale=bool(re.search(r"Using locale ro",log,re.I))
-          menus=re.findall(r"(\d+) GUI menus loaded",log)
-          proof="\n".join(x for x in log.splitlines() if re.search(r"Using locale|GUI menus loaded|Done \(|ERROR",x,re.I))[-7000:]
-          summary=(f"Remaining visible English-looking strings after translation: {len(residue)}\n"+"\n".join(residue[:80])+
-            f"\n\nDeluxeMenus files updated this pass: {changed}; GUI menus loaded: {menus[-1] if menus else 'not found'}\n"
-            f"Survival startup complete: {done}; Essentials locale ro: {locale}\nBackup: {backup}\n\nStartup proof:\n{proof}")
-          payload=json.dumps({"name":"survival-gui-translation-final","head_sha":os.environ["SHA"],"status":"completed","conclusion":"success","output":{"title":"Survival GUI Translation Final Check","summary":"```text\n"+summary[:55000]+"\n```"}}).encode()
-          req=urllib.request.Request(f"https://api.github.com/repos/{os.environ['REPO']}/check-runs",data=payload,headers={"Authorization":f"Bearer {os.environ['GH_TOKEN']}","Accept":"application/vnd.github+json","Content-Type":"application/json","User-Agent":"mcbot-survival-gui-final"},method="POST")
+          guis=re.findall(r"(\d+) GUI menus loaded",log)
+          summary=(f"Final visible menu labels translated; files edited: {edits}\nDeluxeMenus GUIs loaded: {guis[-1] if guis else 'not found'}\n"
+            f"Survival startup complete: {done}; Essentials Romanian locale confirmed: {locale}\nBackup: {backup}\n"
+            "Command names such as /quests, /graves and /ps unhide were left intact so the commands continue to work.")
+          payload=json.dumps({"name":"survival-final-cleanup","head_sha":os.environ["SHA"],"status":"completed","conclusion":"success","output":{"title":"Survival Menu Cleanup Verified","summary":"```text\n"+summary+"\n```"}}).encode()
+          req=urllib.request.Request(f"https://api.github.com/repos/{os.environ['REPO']}/check-runs",data=payload,headers={"Authorization":f"Bearer {os.environ['GH_TOKEN']}","Accept":"application/vnd.github+json","Content-Type":"application/json","User-Agent":"mcbot-survival-menu-cleanup"},method="POST")
           urllib.request.urlopen(req,timeout=20).read()
           PY

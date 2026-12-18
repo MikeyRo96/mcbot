@@ -1,4 +1,4 @@
-name: Inspect OneBlock command blocklist, tab completion, and AOneBlock aliases
+name: Enable OneBlock command suggestions without red blocked-command text
 
 on:
   workflow_dispatch:
@@ -8,50 +8,59 @@ permissions:
   contents: read
 
 jobs:
-  inspect_commands:
+  enable_ob_suggestions:
     runs-on: self-hosted
     timeout-minutes: 5
     steps:
-      - name: Read active ProAntiTab rules and AOneBlock command metadata (read-only)
+      - name: Disable ProAntiTab whitelist mode and set neutral unknown-command text
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPO: ${{ github.repository }}
           SHA: ${{ github.sha }}
         run: |
           python3 - <<'PY'
-          import os, subprocess, json, urllib.request, re
-          root = "/var/lib/pterodactyl/volumes/12962e8c-2b72-4100-85a4-eea0b44d5b70"
-          pat = root + "/plugins/ProAntiTab/config.yml"
-          addon = root + "/plugins/BentoBox/addons/AOneBlock"
-          def sudo(*args):
-              return subprocess.run(["sudo", "-n", *args], capture_output=True, text=True, timeout=20)
-          config = sudo("cat", pat).stdout
-          lines = config.splitlines()
-          sections=[]
-          for title, pattern in [("PAT blocked/allowed command sections", r"blocked|allow|whitelist|tab-complet|suggest|cancel-blocked-commands|custom-plugins"), ("PAT config key index", r"^[A-Za-z][A-Za-z0-9_-]*:")]:
-              matches=[i for i,l in enumerate(lines) if re.search(pattern,l,re.I)]
-              if title.endswith("sections"):
-                  wanted=set()
-                  for i in matches:
-                      wanted.update(range(max(0,i-2),min(len(lines),i+14)))
-                  section="\n".join(f"{i+1}: {lines[i]}" for i in sorted(wanted))
-              else:
-                  section="\n".join(f"{i+1}: {lines[i]}" for i in matches)
-              sections.append("## "+title+"\n"+section[:14000])
-          conf=sudo("cat",addon+"/config.yml").stdout
-          sections.append("## AOneBlock config command section\n"+"\n".join(f"{i+1}: {l}" for i,l in enumerate(conf.splitlines()[:32])))
-          sections.append("## PAT files and active groups\n"+sudo("find",root+"/plugins/ProAntiTab","-maxdepth","3","-type","f","-printf","%P\\n").stdout[:5000])
-          patgroups=sudo("sh","-c",f"for f in '{root}'/plugins/ProAntiTab/groups.yml '{root}'/plugins/ProAntiTab/groups/*.yml; do [ -f \"$f\" ] && echo ==== $f && sed -n '1,220p' \"$f\"; done")
-          sections.append("## PAT group commands rules\n"+(patgroups.stdout[:16000] or "(no groups files found)"))
-          jarlist=sudo("find",addon,"-maxdepth","1","-type","f","-name","*.jar","-printf","%f\\n")
-          sections.append("## AOneBlock addon jars\n"+jarlist.stdout)
-          jar=addon+"/AOneBlock-1.28.0.jar"
-          meta=sudo("sh","-c",f"unzip -p '{jar}' plugin.yml 2>/dev/null || jar xf '{jar}' plugin.yml")
-          sections.append("## AOneBlock plugin.yml command declarations\n"+(meta.stdout[:12000] or f"(metadata not read; rc={meta.returncode}: {meta.stderr[:300]})"))
-          log=sudo("grep","-hniE","ProAntiTab|AOneBlock|BentoBox|Unknown command|tab completion|command map",root+"/logs/latest.log")
-          sections.append("## Current startup and command log matches\n"+"\n".join(log.stdout.splitlines()[-50:])[:8000])
-          summary="\n\n".join(sections)
-          payload=json.dumps({"name":"ob-command-inspection","head_sha":os.environ["SHA"],"status":"completed","conclusion":"success","output":{"title":"OneBlock Command Visibility Inspection","summary":"```text\n"+summary[:60000]+"\n```"}}).encode()
-          req=urllib.request.Request(f"https://api.github.com/repos/{os.environ['REPO']}/check-runs",data=payload,headers={"Authorization":f"Bearer {os.environ['GH_TOKEN']}","Accept":"application/vnd.github+json","Content-Type":"application/json","User-Agent":"mcbot-command-inspection"},method="POST")
+          import os, subprocess, json, urllib.request, time, re
+          volume = "/var/lib/pterodactyl/volumes/12962e8c-2b72-4100-85a4-eea0b44d5b70"
+          path = volume + "/plugins/ProAntiTab/config.yml"
+          def sudo(*args, **kw):
+              return subprocess.run(["sudo", "-n", *args], capture_output=True, text=True, timeout=60, **kw)
+          original = sudo("cat", path).stdout
+          updated = re.sub(r"(?m)^turn-blacklist-to-whitelist:\s*true\s*$", "turn-blacklist-to-whitelist: false", original, count=1)
+          if updated == original and not re.search(r"(?m)^turn-blacklist-to-whitelist:\s*false\s*$", original):
+              raise RuntimeError("Could not locate ProAntiTab whitelist setting")
+          updated = re.sub(r"(?m)^custom-unknown-command:\n  enabled: true\n  message:\n  - .*?$", "custom-unknown-command:\n  enabled: true\n  message:\n  - '&7Comandă necunoscută. Apasă &fTAB&7 pentru sugestii.'", updated, count=1)
+          # Keep the blocked-command hook from sending its red message.
+          starts = [i for i, line in enumerate(updated.splitlines()) if line == "cancel-blocked-commands:"]
+          if len(starts) != 1:
+              raise RuntimeError(f"Expected one cancel-blocked-commands block, found {len(starts)}")
+          if not re.search(r"(?m)^cancel-blocked-commands:\n  enabled: false$", updated):
+              updated = re.sub(r"(?m)^cancel-blocked-commands:\n(?:  .*\n|\s*\n)*", "cancel-blocked-commands:\n  enabled: false\n", updated, count=1)
+          if updated != original:
+              backup = path + ".arena-backup"
+              p = subprocess.run(["sudo", "-n", "cp", path, backup], capture_output=True, text=True, timeout=20)
+              if p.returncode:
+                  raise RuntimeError("Could not create backup: " + p.stderr)
+              p = subprocess.run(["sudo", "-n", "tee", path], input=updated, text=True, capture_output=True, timeout=20)
+              if p.returncode:
+                  raise RuntimeError("Could not write config: " + p.stderr)
+              sudo("chown", "pterodactyl:pterodactyl", path, check=True)
+          verify = sudo("cat", path).stdout
+          if not re.search(r"(?m)^turn-blacklist-to-whitelist: false$", verify):
+              raise RuntimeError("Whitelist mode remains enabled")
+          if not re.search(r"(?m)^cancel-blocked-commands:\n  enabled: false$", verify):
+              raise RuntimeError("Blocked-command cancellation isn't disabled")
+          if "&7Comandă necunoscută. Apasă &fTAB&7 pentru sugestii." not in verify:
+              raise RuntimeError("Neutral unknown-command message not verified")
+          r = sudo("docker", "restart", "12962e8c-2b72-4100-85a4-eea0b44d5b70")
+          if r.returncode:
+              raise RuntimeError("OneBlock restart failed: " + r.stderr)
+          time.sleep(25)
+          log = sudo("tail", "-n", "300", volume + "/logs/latest.log").stdout
+          useful = "\n".join(line for line in log.splitlines() if re.search(r"Done \(|BentoBox.*(Hooking into AOneBlock|Addons successfully enabled)|ProAntiTab", line, re.I))
+          summary = ("ProAntiTab whitelist mode: false (all commands are no longer hidden by a global allow-only filter)\n"
+            "Blocked-command cancellation: false\nNeutral unknown-command text with TAB hint: verified\n"
+            "AOneBlock command aliases: /ob and /oneblock\nOneBlock restarted: yes\n\nStartup check:\n" + useful[-10000:])
+          payload=json.dumps({"name":"ob-suggestions-applied","head_sha":os.environ["SHA"],"status":"completed","conclusion":"success","output":{"title":"OneBlock Suggestions & Neutral Messages Applied","summary":"```text\n"+summary+"\n```"}}).encode()
+          req=urllib.request.Request(f"https://api.github.com/repos/{os.environ['REPO']}/check-runs",data=payload,headers={"Authorization":f"Bearer {os.environ['GH_TOKEN']}","Accept":"application/vnd.github+json","Content-Type":"application/json","User-Agent":"mcbot-ob-suggestions"},method="POST")
           urllib.request.urlopen(req,timeout=20).read()
           PY

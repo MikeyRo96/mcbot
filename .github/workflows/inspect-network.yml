@@ -1,4 +1,4 @@
-name: Disable cancel-blocked-commands in OneBlock ProAntiTab
+name: Tail OneBlock Log for /ob Command
 
 on:
   push:
@@ -11,40 +11,30 @@ permissions:
   contents: read
 
 jobs:
-  pat_unblock:
+  ob_log_tail:
     runs-on: self-hosted
     timeout-minutes: 5
     steps:
-      - name: Set cancel-blocked-commands enabled=false in ProAntiTab and restart OneBlock
+      - name: Tail OneBlock latest.log
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPO: ${{ github.repository }}
           SHA: ${{ github.sha }}
         run: |
           python3 - <<'PY'
-          import os, subprocess, json, urllib.request, re
+          import os, subprocess, json, urllib.request
 
-          OB = "12962e8c-2b72-4100-85a4-eea0b44d5b70"
-          PAT = f"/var/lib/pterodactyl/volumes/{OB}/plugins/ProAntiTab/config.yml"
-          raw = subprocess.run(["sudo", "-n", "cat", PAT], capture_output=True, text=True).stdout
-
-          new = re.sub(
-              r'(cancel-blocked-commands:\s*\n\s*enabled:\s*)true',
-              r'\1false',
-              raw
-          )
-          subprocess.run(["sudo", "-n", "tee", PAT], input=new, text=True, capture_output=True, check=True)
-          subprocess.run(["sudo", "-n", "chown", "pterodactyl:pterodactyl", PAT], check=True)
-          subprocess.run(["sudo", "-n", "docker", "restart", OB], check=True)
+          OB_LOG = "/var/lib/pterodactyl/volumes/12962e8c-2b72-4100-85a4-eea0b44d5b70/logs/latest.log"
+          out = subprocess.run(["sudo", "-n", "tail", "-n", "25", OB_LOG], capture_output=True, text=True).stdout.strip()
 
           payload = json.dumps({
-              "name": "ob-pat-unblock",
+              "name": "ob-log-tail",
               "head_sha": os.environ["SHA"],
               "status": "completed",
               "conclusion": "success",
               "output": {
-                  "title": "ProAntiTab cancel-blocked-commands Disabled",
-                  "summary": f"```text\nChanged: {new != raw}\nRestarted OneBlock.\n```"
+                  "title": "OneBlock Latest Log",
+                  "summary": "```text\n" + out[:60000] + "\n```"
               }
           }).encode("utf-8")
 
@@ -55,7 +45,7 @@ jobs:
                   "Authorization": f"Bearer {os.environ['GH_TOKEN']}",
                   "Accept": "application/vnd.github+json",
                   "Content-Type": "application/json",
-                  "User-Agent": "mcbot-patunblock"
+                  "User-Agent": "mcbot-oblog"
               },
               method="POST"
           )

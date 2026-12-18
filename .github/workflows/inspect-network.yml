@@ -1,4 +1,4 @@
-name: Fix ProAntiTab cancel-blocked-commands & Check /ob
+name: Fix Corrupted cancel-blocked-commands in ProAntiTab & Restart OneBlock
 
 on:
   push:
@@ -11,11 +11,11 @@ permissions:
   contents: read
 
 jobs:
-  fix_pat_exact:
+  fix_pat_corrupt:
     runs-on: self-hosted
     timeout-minutes: 5
     steps:
-      - name: Inspect lines 385-410 of ProAntiTab/config.yml and force-disable blocking
+      - name: Restore cancel-blocked-commands key and set enabled=false
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPO: ${{ github.repository }}
@@ -27,30 +27,25 @@ jobs:
           OB = "12962e8c-2b72-4100-85a4-eea0b44d5b70"
           PAT = f"/var/lib/pterodactyl/volumes/{OB}/plugins/ProAntiTab/config.yml"
           raw = subprocess.run(["sudo", "-n", "cat", PAT], capture_output=True, text=True).stdout
-          lines = raw.splitlines()
-          snippet = "\n".join(f"{i+1}: {lines[i]}" for i in range(max(0, 384), min(len(lines), 410)))
 
-          # Replace any 'enabled: true' inside cancel-blocked-commands block
+          new = raw.replace("Anulează-bBlocat-commands:", "cancel-blocked-commands:")
           new = re.sub(
-              r'(cancel-blocked-commands:.*?enabled:\s*)true',
+              r'(cancel-blocked-commands:\s*\n\s*enabled:\s*)true',
               r'\1false',
-              raw,
-              flags=re.S
+              new
           )
-          changed = (new != raw)
-          if changed:
-              subprocess.run(["sudo", "-n", "tee", PAT], input=new, text=True, capture_output=True, check=True)
-              subprocess.run(["sudo", "-n", "chown", "pterodactyl:pterodactyl", PAT], check=True)
-              subprocess.run(["sudo", "-n", "docker", "restart", OB], check=True)
+          subprocess.run(["sudo", "-n", "tee", PAT], input=new, text=True, capture_output=True, check=True)
+          subprocess.run(["sudo", "-n", "chown", "pterodactyl:pterodactyl", PAT], check=True)
+          subprocess.run(["sudo", "-n", "docker", "restart", OB], check=True)
 
           payload = json.dumps({
-              "name": "ob-pat-exact",
+              "name": "ob-pat-fixed",
               "head_sha": os.environ["SHA"],
               "status": "completed",
               "conclusion": "success",
               "output": {
-                  "title": "ProAntiTab Exact Check",
-                  "summary": f"```text\nChanged: {changed}\n{snippet}\n```"
+                  "title": "ProAntiTab Fixed & OneBlock Restarted",
+                  "summary": f"```text\nChanged: {new != raw}\nRestarted OneBlock.\n```"
               }
           }).encode("utf-8")
 
@@ -61,7 +56,7 @@ jobs:
                   "Authorization": f"Bearer {os.environ['GH_TOKEN']}",
                   "Accept": "application/vnd.github+json",
                   "Content-Type": "application/json",
-                  "User-Agent": "mcbot-patexact"
+                  "User-Agent": "mcbot-patfixed"
               },
               method="POST"
           )

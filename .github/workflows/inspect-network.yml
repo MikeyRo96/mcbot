@@ -1,4 +1,4 @@
-name: Repair duplicate ProAntiTab key and verify OneBlock
+name: Inspect OneBlock command blocklist, tab completion, and AOneBlock aliases
 
 on:
   workflow_dispatch:
@@ -8,70 +8,45 @@ permissions:
   contents: read
 
 jobs:
-  repair_ob:
+  inspect_commands:
     runs-on: self-hosted
     timeout-minutes: 5
     steps:
-      - name: Remove duplicate block, retain enabled=false, restart and inspect
+      - name: Read active ProAntiTab rules and AOneBlock command metadata (read-only)
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPO: ${{ github.repository }}
           SHA: ${{ github.sha }}
         run: |
           python3 - <<'PY'
-          import os, subprocess, json, urllib.request, time, re
-          volume = "/var/lib/pterodactyl/volumes/12962e8c-2b72-4100-85a4-eea0b44d5b70"
-          path = volume + "/plugins/ProAntiTab/config.yml"
-          def run(cmd, **kw):
-              return subprocess.run(["sudo", "-n"] + cmd, capture_output=True, text=True, timeout=60, **kw)
-          old = run(["cat", path]).stdout
-          lines = old.splitlines()
-          starts = [i for i, line in enumerate(lines) if line == "cancel-blocked-commands:"]
-          replacement = [
-              "cancel-blocked-commands:",
-              "  enabled: false",
-              "  base-command-message:",
-              "  - '&cComanda %command% este blocata!'",
-              "  sub-command-message:",
-              "  - '&cAcest sub-argument este blocat!'",
-              "",
-          ]
-          output = []
-          inserted = False
-          i = 0
-          while i < len(lines):
-              if lines[i] == "cancel-blocked-commands:":
-                  if not inserted:
-                      output.extend(replacement)
-                      inserted = True
-                  i += 1
-                  while i < len(lines):
-                      line = lines[i]
-                      if line and not line[0].isspace() and not line.lstrip().startswith("#"):
-                          break
-                      i += 1
-                  continue
-              output.append(lines[i])
-              i += 1
-          if not inserted:
-              raise RuntimeError("Could not find top-level cancel-blocked-commands section")
-          new = "\n".join(output) + "\n"
-          p = subprocess.run(["sudo", "-n", "tee", path], input=new, text=True, capture_output=True, timeout=20)
-          if p.returncode:
-              raise RuntimeError("Config write failed: " + p.stderr)
-          run(["chown", "pterodactyl:pterodactyl", path], check=True)
-          verify = run(["cat", path]).stdout
-          count = sum(1 for line in verify.splitlines() if line == "cancel-blocked-commands:")
-          if count != 1 or not re.search(r"(?m)^  enabled: false$", verify):
-              raise RuntimeError(f"Post-write verification failed: key count={count}")
-          restart = run(["docker", "restart", "12962e8c-2b72-4100-85a4-eea0b44d5b70"])
-          if restart.returncode:
-              raise RuntimeError("OneBlock restart failed: " + restart.stderr)
-          time.sleep(25)
-          log = run(["tail", "-n", "200", volume + "/logs/latest.log"]).stdout
-          relevant = "\n".join(x for x in log.splitlines() if re.search(r"AOneBlock|BentoBox|ProAntiTab|Done \(", x, re.I))
-          summary = f"ProAntiTab duplicate top-level keys before: {len(starts)}\nAfter repair: {count}\nEnabled false verified: yes\nOneBlock container restarted: yes\n\nRecent BentoBox/AOneBlock/plugin startup lines:\n{relevant[-12000:]}"
-          payload = json.dumps({"name":"ob-repair-verify","head_sha":os.environ["SHA"],"status":"completed","conclusion":"success","output":{"title":"OneBlock ProAntiTab Repair & Startup Check","summary":"```text\n"+summary+"\n```"}}).encode()
-          req = urllib.request.Request(f"https://api.github.com/repos/{os.environ['REPO']}/check-runs",data=payload,headers={"Authorization":f"Bearer {os.environ['GH_TOKEN']}","Accept":"application/vnd.github+json","Content-Type":"application/json","User-Agent":"mcbot-obrepair"},method="POST")
+          import os, subprocess, json, urllib.request, re
+          root = "/var/lib/pterodactyl/volumes/12962e8c-2b72-4100-85a4-eea0b44d5b70"
+          pat = root + "/plugins/ProAntiTab/config.yml"
+          addon = root + "/plugins/BentoBox/addons/AOneBlock"
+          def sudo(*args):
+              return subprocess.run(["sudo", "-n", *args], capture_output=True, text=True, timeout=20)
+          config = sudo("cat", pat).stdout
+          lines = config.splitlines()
+          sections=[]
+          for title, pattern in [("PAT blocked/allowed command sections", r"blocked|allow|whitelist|tab-complet|suggest|cancel-blocked-commands|custom-plugins"), ("PAT config key index", r"^[A-Za-z][A-Za-z0-9_-]*:")]:
+              matches=[i for i,l in enumerate(lines) if re.search(pattern,l,re.I)]
+              if title.endswith("sections"):
+                  wanted=set()
+                  for i in matches:
+                      wanted.update(range(max(0,i-2),min(len(lines),i+14)))
+                  section="\n".join(f"{i+1}: {lines[i]}" for i in sorted(wanted))
+              else:
+                  section="\n".join(f"{i+1}: {lines[i]}" for i in matches)
+              sections.append("## "+title+"\n"+section[:14000])
+          conf=sudo("cat",addon+"/config.yml").stdout
+          sections.append("## AOneBlock config command-related lines\n"+"\n".join(f"{i+1}: {l}" for i,l in enumerate(conf.splitlines()) if re.search(r"command|alias|permission|create",l,re.I))[:8000])
+          jar=addon+"/AOneBlock-1.28.0.jar"
+          meta=sudo("unzip","-p",jar,"plugin.yml")
+          sections.append("## AOneBlock plugin.yml command declarations\n"+(meta.stdout[:12000] or f"(could not read plugin.yml rc={meta.returncode}: {meta.stderr[:300]})"))
+          log=sudo("grep","-hniE","ProAntiTab|AOneBlock|BentoBox|Unknown command|tab completion|command map",root+"/logs/latest.log")
+          sections.append("## Current startup and command log matches\n"+"\n".join(log.stdout.splitlines()[-50:])[:8000])
+          summary="\n\n".join(sections)
+          payload=json.dumps({"name":"ob-command-inspection","head_sha":os.environ["SHA"],"status":"completed","conclusion":"success","output":{"title":"OneBlock Command Visibility Inspection","summary":"```text\n"+summary[:60000]+"\n```"}}).encode()
+          req=urllib.request.Request(f"https://api.github.com/repos/{os.environ['REPO']}/check-runs",data=payload,headers={"Authorization":f"Bearer {os.environ['GH_TOKEN']}","Accept":"application/vnd.github+json","Content-Type":"application/json","User-Agent":"mcbot-command-inspection"},method="POST")
           urllib.request.urlopen(req,timeout=20).read()
           PY

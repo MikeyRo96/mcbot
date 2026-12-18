@@ -1,4 +1,4 @@
-name: Fix ProAntiTab Whitelist/Blacklist for ob on OneBlock
+name: Disable cancel-blocked-commands in OneBlock ProAntiTab
 
 on:
   push:
@@ -11,11 +11,11 @@ permissions:
   contents: read
 
 jobs:
-  fix_pat_ob:
+  pat_unblock:
     runs-on: self-hosted
     timeout-minutes: 5
     steps:
-      - name: Inspect and fix ProAntiTab/config.yml for ob, oneblock, is, island
+      - name: Set cancel-blocked-commands enabled=false in ProAntiTab and restart OneBlock
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPO: ${{ github.repository }}
@@ -28,34 +28,23 @@ jobs:
           PAT = f"/var/lib/pterodactyl/volumes/{OB}/plugins/ProAntiTab/config.yml"
           raw = subprocess.run(["sudo", "-n", "cat", PAT], capture_output=True, text=True).stdout
 
-          # Show mode and any lines with 'ob' or 'oneblock'
-          info = []
-          for i, line in enumerate(raw.splitlines(), 1):
-              if any(k in line.lower() for k in ["whitelist", "blacklist", "turn-blacklist", "commands:", "- ob", "- 'ob'", '- "ob"']):
-                  info.append(f"{i}: {line}")
-
-          # Ensure 'ob', 'oneblock', 'is', 'island' are in the global list if whitelist, and NOT in blacklist
-          # Also check if ProAntiTab has groups/default
-          new = raw
-          if "turn-blacklist-to-whitelist: true" in new or "whitelist" in new.lower():
-              # Add - ob, - oneblock, - is, - island right after 'commands:' if not present
-              for cmd in ["ob", "oneblock", "is", "island"]:
-                  if not re.search(rf'^\s*-\s*["\']?{cmd}["\']?\s*$', new, re.M):
-                      new = re.sub(r'^(\s*commands:\s*\n)', rf'\1  - {cmd}\n', new, count=1, flags=re.M)
-
-          if new != raw:
-              subprocess.run(["sudo", "-n", "tee", PAT], input=new, text=True, capture_output=True, check=True)
-              subprocess.run(["sudo", "-n", "chown", "pterodactyl:pterodactyl", PAT], check=True)
-              subprocess.run(["sudo", "-n", "docker", "restart", OB], check=True)
+          new = re.sub(
+              r'(cancel-blocked-commands:\s*\n\s*enabled:\s*)true',
+              r'\1false',
+              raw
+          )
+          subprocess.run(["sudo", "-n", "tee", PAT], input=new, text=True, capture_output=True, check=True)
+          subprocess.run(["sudo", "-n", "chown", "pterodactyl:pterodactyl", PAT], check=True)
+          subprocess.run(["sudo", "-n", "docker", "restart", OB], check=True)
 
           payload = json.dumps({
-              "name": "ob-pat-fix",
+              "name": "ob-pat-unblock",
               "head_sha": os.environ["SHA"],
               "status": "completed",
               "conclusion": "success",
               "output": {
-                  "title": "ProAntiTab ob Check & Fix",
-                  "summary": "```text\nChanged: " + str(new != raw) + "\n" + "\n".join(info[:30]) + "\n```"
+                  "title": "ProAntiTab cancel-blocked-commands Disabled",
+                  "summary": f"```text\nChanged: {new != raw}\nRestarted OneBlock.\n```"
               }
           }).encode("utf-8")
 
@@ -66,7 +55,7 @@ jobs:
                   "Authorization": f"Bearer {os.environ['GH_TOKEN']}",
                   "Accept": "application/vnd.github+json",
                   "Content-Type": "application/json",
-                  "User-Agent": "mcbot-patfix"
+                  "User-Agent": "mcbot-patunblock"
               },
               method="POST"
           )

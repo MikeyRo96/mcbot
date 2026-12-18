@@ -1,4 +1,4 @@
-name: Enable OneBlock command suggestions without red blocked-command text
+name: Audit Survival plugin translations
 
 on:
   workflow_dispatch:
@@ -8,59 +8,40 @@ permissions:
   contents: read
 
 jobs:
-  enable_ob_suggestions:
+  audit_survival:
     runs-on: self-hosted
     timeout-minutes: 5
     steps:
-      - name: Disable ProAntiTab whitelist mode and set neutral unknown-command text
+      - name: Inventory Survival plugins, menus, locales, and teleport/claim text
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPO: ${{ github.repository }}
           SHA: ${{ github.sha }}
         run: |
           python3 - <<'PY'
-          import os, subprocess, json, urllib.request, time, re
-          volume = "/var/lib/pterodactyl/volumes/12962e8c-2b72-4100-85a4-eea0b44d5b70"
-          path = volume + "/plugins/ProAntiTab/config.yml"
-          def sudo(*args, **kw):
-              return subprocess.run(["sudo", "-n", *args], capture_output=True, text=True, timeout=60, **kw)
-          original = sudo("cat", path).stdout
-          updated = re.sub(r"(?m)^turn-blacklist-to-whitelist:\s*true\s*$", "turn-blacklist-to-whitelist: false", original, count=1)
-          if updated == original and not re.search(r"(?m)^turn-blacklist-to-whitelist:\s*false\s*$", original):
-              raise RuntimeError("Could not locate ProAntiTab whitelist setting")
-          updated = re.sub(r"(?m)^custom-unknown-command:\n  enabled: true\n  message:\n  - .*?$", "custom-unknown-command:\n  enabled: true\n  message:\n  - '&7Comandă necunoscută. Apasă &fTAB&7 pentru sugestii.'", updated, count=1)
-          # Keep the blocked-command hook from sending its red message.
-          starts = [i for i, line in enumerate(updated.splitlines()) if line == "cancel-blocked-commands:"]
-          if len(starts) != 1:
-              raise RuntimeError(f"Expected one cancel-blocked-commands block, found {len(starts)}")
-          if not re.search(r"(?m)^cancel-blocked-commands:\n  enabled: false$", updated):
-              updated = re.sub(r"(?m)^cancel-blocked-commands:\n(?:  .*\n|\s*\n)*", "cancel-blocked-commands:\n  enabled: false\n", updated, count=1)
-          if updated != original:
-              backup = path + ".arena-backup"
-              p = subprocess.run(["sudo", "-n", "cp", path, backup], capture_output=True, text=True, timeout=20)
-              if p.returncode:
-                  raise RuntimeError("Could not create backup: " + p.stderr)
-              p = subprocess.run(["sudo", "-n", "tee", path], input=updated, text=True, capture_output=True, timeout=20)
-              if p.returncode:
-                  raise RuntimeError("Could not write config: " + p.stderr)
-              sudo("chown", "pterodactyl:pterodactyl", path, check=True)
-          verify = sudo("cat", path).stdout
-          if not re.search(r"(?m)^turn-blacklist-to-whitelist: false$", verify):
-              raise RuntimeError("Whitelist mode remains enabled")
-          if not re.search(r"(?m)^cancel-blocked-commands:\n  enabled: false$", verify):
-              raise RuntimeError("Blocked-command cancellation isn't disabled")
-          if "&7Comandă necunoscută. Apasă &fTAB&7 pentru sugestii." not in verify:
-              raise RuntimeError("Neutral unknown-command message not verified")
-          r = sudo("docker", "restart", "12962e8c-2b72-4100-85a4-eea0b44d5b70")
-          if r.returncode:
-              raise RuntimeError("OneBlock restart failed: " + r.stderr)
-          time.sleep(25)
-          log = sudo("tail", "-n", "300", volume + "/logs/latest.log").stdout
-          useful = "\n".join(line for line in log.splitlines() if re.search(r"Done \(|BentoBox.*(Hooking into AOneBlock|Addons successfully enabled)|ProAntiTab", line, re.I))
-          summary = ("ProAntiTab whitelist mode: false (all commands are no longer hidden by a global allow-only filter)\n"
-            "Blocked-command cancellation: false\nNeutral unknown-command text with TAB hint: verified\n"
-            "AOneBlock command aliases: /ob and /oneblock\nOneBlock restarted: yes\n\nStartup check:\n" + useful[-10000:])
-          payload=json.dumps({"name":"ob-suggestions-applied","head_sha":os.environ["SHA"],"status":"completed","conclusion":"success","output":{"title":"OneBlock Suggestions & Neutral Messages Applied","summary":"```text\n"+summary+"\n```"}}).encode()
-          req=urllib.request.Request(f"https://api.github.com/repos/{os.environ['REPO']}/check-runs",data=payload,headers={"Authorization":f"Bearer {os.environ['GH_TOKEN']}","Accept":"application/vnd.github+json","Content-Type":"application/json","User-Agent":"mcbot-ob-suggestions"},method="POST")
+          import os, subprocess, json, urllib.request, re
+          root = "/var/lib/pterodactyl/volumes/b0b4d978-4dbe-494d-be90-97913fcc3d78"
+          def run(*args):
+              return subprocess.run(["sudo", "-n", *args], capture_output=True, text=True, timeout=40)
+          sections=[]
+          jars=run("find",root+"/plugins","-maxdepth","4","-type","f","-iname","*.jar","-printf","%P\\n")
+          sections.append("## Installed plugin jars\n"+jars.stdout[:9000])
+          files=run("find",root+"/plugins","-type","f","\\(","-iname","*.yml","-o","-iname","*.yaml","-o","-iname","*.properties","-o","-iname","*.json","\\)","-not","-path","*/data/*","-not","-path","*/playerdata/*","-not","-path","*/database/*","-printf","%P\\n")
+          filelist=files.stdout.splitlines()
+          sections.append("## Candidate language/menu/config files\n"+"\n".join(f for f in filelist if re.search(r"menu|gui|lang|locale|message|claim|protect|essentials|spawn|warp|tpa",f,re.I))[:16000])
+          # Sample likely user-visible strings in menus and locale/message files only.
+          rx=re.compile(r"(?i)(click here|to teleport|teleport|accept|deny|claim|protection|protect|your home|home set|spawn|invite|warp|successfully|you have|not enough|no permission|purchase|buy item|next page|previous page|page [0-9]|welcome|leaderboard|return|back|cancel|confirm|close|settings|island|quest|shop|sell|price|level|balance|command|already|not found|doesn't|cannot|can't|please|item|player)")
+          picked=[f for f in filelist if re.search(r"menu|gui|lang|locale|message|claim|protect|essentials",f,re.I)]
+          out=[]
+          for rel in picked[:160]:
+              if not rel.lower().endswith((".yml",".yaml",".properties")): continue
+              r=run("sh","-c",f"grep -nEi 'click here|to teleport|teleport|accept|deny|claim|protection|protect|your home|home set|spawn|invite|warp|successfully|you have|not enough|no permission|purchase|buy item|next page|previous page|welcome|leaderboard|return|back|cancel|confirm|close|settings|quest|shop|sell|price|level|balance|already|not found|doesn.t|cannot|can.t|please|item|player' '/var/lib/pterodactyl/volumes/b0b4d978-4dbe-494d-be90-97913fcc3d78/plugins/{rel}' 2>/dev/null | head -n 7")
+              if r.stdout.strip(): out.append("### "+rel+"\n"+r.stdout.strip())
+          sections.append("## English user-facing candidates (sample, max 7 lines/file)\n"+"\n".join(out)[:26000])
+          log=run("tail","-n","220",root+"/logs/latest.log").stdout
+          sections.append("## Recent startup errors / language notices\n"+"\n".join(x for x in log.splitlines() if re.search(r"error|warn|language|locale|claim|essentials|spawn|tpa|plugin",x,re.I))[-10000:])
+          summary="\n\n".join(sections)[:58000]
+          payload=json.dumps({"name":"survival-translation-audit","head_sha":os.environ["SHA"],"status":"completed","conclusion":"success","output":{"title":"Survival Translation Audit","summary":"```text\n"+summary+"\n```"}}).encode()
+          req=urllib.request.Request(f"https://api.github.com/repos/{os.environ['REPO']}/check-runs",data=payload,headers={"Authorization":f"Bearer {os.environ['GH_TOKEN']}","Accept":"application/vnd.github+json","Content-Type":"application/json","User-Agent":"mcbot-survival-audit"},method="POST")
           urllib.request.urlopen(req,timeout=20).read()
           PY

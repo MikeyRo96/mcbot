@@ -1,4 +1,4 @@
-name: Audit all Survival DeluxeMenus for remaining English UI text
+name: Inspect remaining English in Survival Jobs menus
 
 on:
   workflow_dispatch:
@@ -8,34 +8,26 @@ permissions:
   contents: read
 
 jobs:
-  scan_survival_menus:
+  inspect_jobs:
     runs-on: self-hosted
-    timeout-minutes: 5
+    timeout-minutes: 4
     steps:
-      - name: Scan visible labels in every DeluxeMenus GUI without changing server files
+      - name: Read only English candidates from Jobs menu descriptions
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPO: ${{ github.repository }}
           SHA: ${{ github.sha }}
         run: |
           python3 - <<'PY'
-          import os,subprocess,json,urllib.request,re
-          root="/var/lib/pterodactyl/volumes/b0b4d978-4dbe-494d-be90-97913fcc3d78/plugins/DeluxeMenus/gui_menus"
-          def sudo(*args): return subprocess.run(["sudo","-n",*args],capture_output=True,text=True,timeout=40)
-          listing=sudo("find",root,"-type","f","-iname","*.yml","-print").stdout.splitlines()
-          english=re.compile(r"(?i)\b(the|this|these|those|your|you|click|buy|sell|open|close|back|next|previous|rank|spawn|reward|level|shop|store|guide|home|warp|claim|protect|permission|available|need|price|balance|points|vote|member|owner|time|progress|experience|kill|death|score|profile|settings|daily|weekly|monthly|leave|join|confirm|cancel|continue|trade|quest|play|view|manage|choose|select|sneak|right|left|shift|press|maximum|minimum|requires|purchase|history|leaderboard|world|set|delete|remove|invite|team|friend|zone|territory|item|value|amount|cost|money|online|offline|server|unlocked|locked|unlock|lock|perks|statistics|stats|visit|create|reset|rename|edit|info|information|coming soon|not enough|you have|already|please|cannot|failed|success|welcome|total|used|remaining|more|less|points|members|random|teleport|teleportation|border|protection|invisible|merge|unclaim|purchase|use)\b")
-          hits=[]
-          for path in listing:
-            rel=path.split("/gui_menus/",1)[-1]
-            content=sudo("cat",path).stdout
-            for n,line in enumerate(content.splitlines(),1):
-              if line.lstrip().startswith("#"): continue
-              s=line.strip()
-              visible=bool(re.match(r"(?:menu_title|display_name):",s)) or bool(re.match(r"-\s*['\"](?!\[)",s))
-              if visible and english.search(s):
-                hits.append(f"{rel}:{n}: {s[:240]}")
-          summary=f"GUI menu files scanned: {len(listing)}\nPotential English visible strings (lexical scan; proper names, command literals, and false positives possible): {len(hits)}\n\n"+"\n".join(hits[:180])
-          payload=json.dumps({"name":"survival-menu-english-scan","head_sha":os.environ["SHA"],"status":"completed","conclusion":"success","output":{"title":"Survival DeluxeMenus English UI Scan","summary":"```text\n"+summary[:55000]+"\n```"}}).encode()
-          req=urllib.request.Request(f"https://api.github.com/repos/{os.environ['REPO']}/check-runs",data=payload,headers={"Authorization":f"Bearer {os.environ['GH_TOKEN']}","Accept":"application/vnd.github+json","Content-Type":"application/json","User-Agent":"mcbot-survival-menu-scan"},method="POST")
+          import os,subprocess,json,urllib.request
+          root="/var/lib/pterodactyl/volumes/b0b4d978-4dbe-494d-be90-97913fcc3d78/plugins/DeluxeMenus/gui_menus/jobs/jobs_main.yml"
+          ranges=[(118,145),(192,215),(265,290),(340,365),(412,440)]
+          parts=[]
+          for a,b in ranges:
+            r=subprocess.run(["sudo","-n","sed","-n",f"{a},{b}p",root],capture_output=True,text=True,timeout=20)
+            parts.append(f"## jobs_main.yml {a}-{b}\n{r.stdout}")
+          summary="\n".join(parts)
+          payload=json.dumps({"name":"survival-jobs-text-context","head_sha":os.environ["SHA"],"status":"completed","conclusion":"success","output":{"title":"Survival Jobs Menu English Text Context","summary":"```text\n"+summary[:30000]+"\n```"}}).encode()
+          req=urllib.request.Request(f"https://api.github.com/repos/{os.environ['REPO']}/check-runs",data=payload,headers={"Authorization":f"Bearer {os.environ['GH_TOKEN']}","Accept":"application/vnd.github+json","Content-Type":"application/json","User-Agent":"mcbot-survival-jobs-context"},method="POST")
           urllib.request.urlopen(req,timeout=20).read()
           PY

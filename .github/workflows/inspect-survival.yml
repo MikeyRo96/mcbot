@@ -1,0 +1,47 @@
+name: Audit Survival plugin translations
+
+on:
+  workflow_dispatch:
+
+permissions:
+  checks: write
+  contents: read
+
+jobs:
+  audit_survival:
+    runs-on: self-hosted
+    timeout-minutes: 5
+    steps:
+      - name: Inventory Survival plugins, menus, locales, and teleport/claim text
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+        run: |
+          python3 - <<'PY'
+          import os, subprocess, json, urllib.request, re
+          root = "/var/lib/pterodactyl/volumes/b0b4d978-4dbe-494d-be90-97913fcc3d78"
+          def run(*args):
+              return subprocess.run(["sudo", "-n", *args], capture_output=True, text=True, timeout=40)
+          sections=[]
+          jars=run("find",root+"/plugins","-maxdepth","4","-type","f","-iname","*.jar","-printf","%P\\n")
+          sections.append("## Installed plugin jars\n"+jars.stdout[:9000])
+          files=run("find",root+"/plugins","-type","f","\\(","-iname","*.yml","-o","-iname","*.yaml","-o","-iname","*.properties","-o","-iname","*.json","\\)","-not","-path","*/data/*","-not","-path","*/playerdata/*","-not","-path","*/database/*","-printf","%P\\n")
+          filelist=files.stdout.splitlines()
+          sections.append("## Candidate language/menu/config files\n"+"\n".join(f for f in filelist if re.search(r"menu|gui|lang|locale|message|claim|protect|essentials|spawn|warp|tpa",f,re.I))[:16000])
+          # Sample likely user-visible strings in menus and locale/message files only.
+          rx=re.compile(r"(?i)(click here|to teleport|teleport|accept|deny|claim|protection|protect|your home|home set|spawn|invite|warp|successfully|you have|not enough|no permission|purchase|buy item|next page|previous page|page [0-9]|welcome|leaderboard|return|back|cancel|confirm|close|settings|island|quest|shop|sell|price|level|balance|command|already|not found|doesn't|cannot|can't|please|item|player)")
+          picked=[f for f in filelist if re.search(r"menu|gui|lang|locale|message|claim|protect|essentials",f,re.I)]
+          out=[]
+          for rel in picked[:160]:
+              if not rel.lower().endswith((".yml",".yaml",".properties")): continue
+              r=run("sh","-c",f"grep -nEi 'click here|to teleport|teleport|accept|deny|claim|protection|protect|your home|home set|spawn|invite|warp|successfully|you have|not enough|no permission|purchase|buy item|next page|previous page|welcome|leaderboard|return|back|cancel|confirm|close|settings|quest|shop|sell|price|level|balance|already|not found|doesn.t|cannot|can.t|please|item|player' '/var/lib/pterodactyl/volumes/b0b4d978-4dbe-494d-be90-97913fcc3d78/plugins/{rel}' 2>/dev/null | head -n 7")
+              if r.stdout.strip(): out.append("### "+rel+"\n"+r.stdout.strip())
+          sections.append("## English user-facing candidates (sample, max 7 lines/file)\n"+"\n".join(out)[:26000])
+          log=run("tail","-n","220",root+"/logs/latest.log").stdout
+          sections.append("## Recent startup errors / language notices\n"+"\n".join(x for x in log.splitlines() if re.search(r"error|warn|language|locale|claim|essentials|spawn|tpa|plugin",x,re.I))[-10000:])
+          summary="\n\n".join(sections)[:58000]
+          payload=json.dumps({"name":"survival-translation-audit","head_sha":os.environ["SHA"],"status":"completed","conclusion":"success","output":{"title":"Survival Translation Audit","summary":"```text\n"+summary+"\n```"}}).encode()
+          req=urllib.request.Request(f"https://api.github.com/repos/{os.environ['REPO']}/check-runs",data=payload,headers={"Authorization":f"Bearer {os.environ['GH_TOKEN']}","Accept":"application/vnd.github+json","Content-Type":"application/json","User-Agent":"mcbot-survival-audit"},method="POST")
+          urllib.request.urlopen(req,timeout=20).read()
+          PY

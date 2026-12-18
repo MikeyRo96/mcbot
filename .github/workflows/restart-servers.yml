@@ -1,9 +1,6 @@
 name: Restart Velocity & Backend Servers
 
 on:
-  push:
-    branches:
-      - arena/ada7519d-mcbot
   workflow_dispatch:
 
 permissions:

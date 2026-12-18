@@ -1,4 +1,4 @@
-name: Translate remaining Survival protection guide text
+name: Audit all Survival DeluxeMenus for remaining English UI text
 
 on:
   workflow_dispatch:
@@ -8,94 +8,34 @@ permissions:
   contents: read
 
 jobs:
-  finish_claim_guide:
+  scan_survival_menus:
     runs-on: self-hosted
-    timeout-minutes: 8
+    timeout-minutes: 5
     steps:
-      - name: Translate remaining claim menu lore and validate Survival restart
+      - name: Scan visible labels in every DeluxeMenus GUI without changing server files
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPO: ${{ github.repository }}
           SHA: ${{ github.sha }}
         run: |
           python3 - <<'PY'
-          import os,subprocess,json,urllib.request,re,time
-          root="/var/lib/pterodactyl/volumes/b0b4d978-4dbe-494d-be90-97913fcc3d78"
-          def sudo(*args,**kw): return subprocess.run(["sudo","-n",*args],capture_output=True,text=True,timeout=60,**kw)
-          path=root+"/plugins/DeluxeMenus/gui_menus/claimblocks/claimblocks_commands.yml"
-          backup="/var/lib/pterodactyl/backups/survival-claim-guide-"+time.strftime("%Y%m%d-%H%M%S")
-          sudo("mkdir","-p",backup,check=True)
-          sudo("cp","-p",path,backup+"/claimblocks_commands.yml",check=True)
-          text=sudo("cat",path).stdout
-          replacements={
-            "&8 ♮ &fSets an anchor at":"&8 ♮ &fSetează un punct de întoarcere la",
-            "&8   &fyour current location":"&8   &flocația ta actuală",
-            "&8   &fto teleport back to":"&8   &fpentru a reveni",
-            "&8   &fthe heart of your":"&8   &fîn centrul blocului",
-            "&8   &fclaimblock whenever":"&8   &fde protecție oricând",
-            "&8   &fyou want.":"&8   &fdorești.",
-            "&8 ♮ &fSet Home:":"&8 ♮ &fSetează casa:",
-            "&8   &fGo Home:":"&8   &fMergi acasă:",
-            "&8 ♮ &fSummons mystic":"&8 ♮ &fAfișează particule",
-            "&8   &fparticles that outline":"&8   &fmagice care conturează",
-            "&8   &fthe exact edges of":"&8   &fmarginile exacte ale",
-            "&8   &fyour territory so you":"&8   &fteritoriului tău, pentru a",
-            "&8   &fcan see it clearly.":"&8   &fputea vedea clar.",
-            "&8 ♮ &fView Borders:":"&8 ♮ &fVezi marginile:",
-            "&8 ♮ &fMakes the claimblock":"&8 ♮ &fAscunde blocul de protecție",
-            "&8 ♮ &fMakes the bloc de protecție":"&8 ♮ &fAscunde blocul de protecție",
-            "&8   &finvisible to the naked":"&8   &finvizibil pentru ochi,",
-            "&8   &feye, hiding the core":"&8   &fascunzând nucleul",
-            "&8   &fof your zone from intruders.":"&8   &fzonei tale de intruși.",
-            "&8 ♮ &fHide:":"&8 ♮ &fAscunde:", "&8   &fUnhide:":"&8   &fAfișează:",
-            "&8 ♮ &fCustomize your":"&8 ♮ &fPersonalizează",
-            "&8   &fterritory's identity":"&8   &faspectul teritoriului tău",
-            "&8   &fby giving it a unique":"&8   &foferindu-i un nume unic",
-            "&8   &fname visible to":"&8   &fvizibil pentru",
-            "&8   &feveryone.":"&8   &ftoată lumea.",
-            "&8 ♮ &fName:":"&8 ♮ &fNume:",
-            "&8 ♮ &fMagically links this":"&8 ♮ &fUnește în mod magic această",
-            "&8   &fzone with an adjacent":"&8   &fzonă cu o zonă alăturată",
-            "&8   &fone you own, merging":"&8   &fcare îți aparține, unind",
-            "&8   &ftheir borders into":"&8   &fmarginea lor într-o",
-            "&8   &fone massive region.":"&8   &fsingură regiune extinsă.",
-            "&8 ♮ &fMerge:":"&8 ♮ &fUnește:",
-            "&8 ♮ &fPermanently dissolves":"&8 ♮ &fDesființează definitiv",
-            "&8   &fthe magical barrier,":"&8   &fbariera magică,",
-            "&8   &ffreeing the zone and":"&8   &feliberând zona și",
-            "&8   &freturning the block":"&8   &freturnând blocul",
-            "&8   &fto your inventory.":"&8   &fîn inventarul tău.",
-            "&8 ♮ &fUnclaim:":"&8 ♮ &fAnulează protecția:",
-            "the blocul de protecție.":"blocul de protecție.",
-            "&8   &fblocul de protecție.":"&8   &fde protecție.",
-            "&8   &fproprietarul poate modifica regulile,":"&8   &fpoate modifica regulile,",
-            "&8   &fasupra zonei. Un":"&8   &fasupra zonei. Proprietarul",
-            "&8   &fdistruge blocul":"&8   &fdistruge blocul",
-          }
-          for old,new in replacements.items(): text=text.replace(old,new)
-          # Correct accidental doubled fragments caused by applying a lower-case word replacement to menu prose.
-          text=text.replace("bloc de protecție de protecție", "bloc de protecție")
-          p=subprocess.run(["sudo","-n","tee",path],input=text,text=True,capture_output=True,timeout=30)
-          if p.returncode: raise RuntimeError("Could not save translated claim guide: "+p.stderr)
-          sudo("chown","pterodactyl:pterodactyl",path,check=True)
-          locale=sudo("grep","-n","^locale:",root+"/plugins/Essentials/config.yml").stdout.strip()
-          props=sudo("wc","-l",root+"/plugins/Essentials/messages/messages_ro.properties").stdout.strip()
-          # Check English user-facing words in the guide; command names/aliases are intentionally not translated.
-          residual=sudo("grep","-niE","your|territory|claimblock|owner|members|command lets|can build|access chests|cannot destroy|sets an anchor|current location|teleport back|heart of your|whenever|you want|summons|mystic|particles|outline|exact edges|view borders|makes the|invisible|naked eye|hiding the core|intruders|unhide|customize|identity|unique|visible to|everyone|magically|adjacent|you own|merging|their borders|massive region|permanently dissolves|magical barrier|freeing the zone|returning the block|your inventory|set home|go home",path).stdout
-          restart=sudo("docker","restart","b0b4d978-4dbe-494d-be90-97913fcc3d78")
-          if restart.returncode: raise RuntimeError("Survival restart failed: "+restart.stderr)
-          log=""
-          for _ in range(40):
-            log=sudo("tail","-n","800",root+"/logs/latest.log").stdout
-            if re.search(r"Done \(.*For help, type",log): break
-            time.sleep(5)
-          log=sudo("tail","-n","800",root+"/logs/latest.log").stdout
-          done=bool(re.search(r"Done \(.*For help, type",log))
-          locale_loaded=bool(re.search(r"Using locale ro",log,re.I))
-          proof="\n".join(x for x in log.splitlines() if re.search(r"Using locale|Done \(|DeluxeMenus.*(loaded|GUI menus)|ProtectionStones.*successfully started|ERROR",x,re.I))[-10000:]
-          summary=(f"Claim command help lore translated; English user-facing probe: {residual or '(none)'}\nEssentials config {locale}; full Romanian messages resource: {props}\n"
-            f"Survival restart completed: {done}; Essentials locale loaded: {locale_loaded}\nBackup: {backup}\n\nStartup proof:\n{proof}")
-          payload=json.dumps({"name":"survival-claim-guide-translated","head_sha":os.environ["SHA"],"status":"completed","conclusion":"success","output":{"title":"Survival Claim Guide Translation Check","summary":"```text\n"+summary[:50000]+"\n```"}}).encode()
-          req=urllib.request.Request(f"https://api.github.com/repos/{os.environ['REPO']}/check-runs",data=payload,headers={"Authorization":f"Bearer {os.environ['GH_TOKEN']}","Accept":"application/vnd.github+json","Content-Type":"application/json","User-Agent":"mcbot-survival-claim-guide"},method="POST")
+          import os,subprocess,json,urllib.request,re
+          root="/var/lib/pterodactyl/volumes/b0b4d978-4dbe-494d-be90-97913fcc3d78/plugins/DeluxeMenus/gui_menus"
+          def sudo(*args): return subprocess.run(["sudo","-n",*args],capture_output=True,text=True,timeout=40)
+          listing=sudo("find",root,"-type","f","-iname","*.yml","-print").stdout.splitlines()
+          english=re.compile(r"(?i)\b(the|this|these|those|your|you|click|buy|sell|open|close|back|next|previous|rank|spawn|reward|level|shop|store|guide|home|warp|claim|protect|permission|available|need|price|balance|points|vote|member|owner|time|progress|experience|kill|death|score|profile|settings|daily|weekly|monthly|leave|join|confirm|cancel|continue|trade|quest|play|view|manage|choose|select|sneak|right|left|shift|press|maximum|minimum|requires|purchase|history|leaderboard|world|set|delete|remove|invite|team|friend|zone|territory|item|value|amount|cost|money|online|offline|server|unlocked|locked|unlock|lock|perks|statistics|stats|visit|create|reset|rename|edit|info|information|coming soon|not enough|you have|already|please|cannot|failed|success|welcome|total|used|remaining|more|less|points|members|random|teleport|teleportation|border|protection|invisible|merge|unclaim|purchase|use)\b")
+          hits=[]
+          for path in listing:
+            rel=path.split("/gui_menus/",1)[-1]
+            content=sudo("cat",path).stdout
+            for n,line in enumerate(content.splitlines(),1):
+              if line.lstrip().startswith("#"): continue
+              s=line.strip()
+              visible=bool(re.match(r"(?:menu_title|display_name):",s)) or bool(re.match(r"-\s*['\"](?!\[)",s))
+              if visible and english.search(s):
+                hits.append(f"{rel}:{n}: {s[:240]}")
+          summary=f"GUI menu files scanned: {len(listing)}\nPotential English visible strings (lexical scan; proper names, command literals, and false positives possible): {len(hits)}\n\n"+"\n".join(hits[:180])
+          payload=json.dumps({"name":"survival-menu-english-scan","head_sha":os.environ["SHA"],"status":"completed","conclusion":"success","output":{"title":"Survival DeluxeMenus English UI Scan","summary":"```text\n"+summary[:55000]+"\n```"}}).encode()
+          req=urllib.request.Request(f"https://api.github.com/repos/{os.environ['REPO']}/check-runs",data=payload,headers={"Authorization":f"Bearer {os.environ['GH_TOKEN']}","Accept":"application/vnd.github+json","Content-Type":"application/json","User-Agent":"mcbot-survival-menu-scan"},method="POST")
           urllib.request.urlopen(req,timeout=20).read()
           PY

@@ -1,4 +1,4 @@
-name: Final Survival menu cleanup and startup verification
+name: Verify current Survival startup after translations
 
 on:
   workflow_dispatch:
@@ -8,61 +8,30 @@ permissions:
   contents: read
 
 jobs:
-  final_cleanup:
+  verify_survival:
     runs-on: self-hosted
-    timeout-minutes: 8
+    timeout-minutes: 4
     steps:
-      - name: Translate final quest and requirements labels, back up GUIs and verify restart
+      - name: Read current container start time and recent server log
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPO: ${{ github.repository }}
           SHA: ${{ github.sha }}
         run: |
           python3 - <<'PY'
-          import os,subprocess,json,urllib.request,re,time
-          volume="/var/lib/pterodactyl/volumes/b0b4d978-4dbe-494d-be90-97913fcc3d78"
-          root=volume+"/plugins/DeluxeMenus/gui_menus"
-          def sudo(*args,**kw): return subprocess.run(["sudo","-n",*args],capture_output=True,text=True,timeout=60,**kw)
-          backup="/var/lib/pterodactyl/backups/survival-menu-cleanup-"+time.strftime("%Y%m%d-%H%M%S")
-          sudo("mkdir","-p",backup,check=True)
-          tar=sudo("tar","-czf",backup+"/gui_menus.tar.gz","-C",root,".")
-          if tar.returncode: raise RuntimeError("GUI backup failed: "+tar.stderr)
-          edits=0
-          files=sudo("find",root,"-type","f","-iname","*.yml","-print").stdout.splitlines()
-          for path in files:
-            old=sudo("cat",path).stdout
-            new=old.replace("Daily Quests","Misiuni zilnice").replace("Misiuni (Quests)","Misiuni")
-            new=new.replace("Skills, quests, job levels","Abilități, misiuni, niveluri de job")
-            new=new.replace("&8 ■ Quests'","&8 ■ Misiuni'").replace("&8 ■ Requirements'","&8 ■ Cerințe'")
-            new=new.replace("&8   &f& #BAE1FFDaily Quests","&8   &f& #BAE1FFMisiuni zilnice")
-            if new!=old:
-              p=subprocess.run(["sudo","-n","tee",path],input=new,text=True,capture_output=True,timeout=30)
-              if p.returncode: raise RuntimeError("Menu update failed "+path+": "+p.stderr)
-              sudo("chown","pterodactyl:pterodactyl",path,check=True)
-              edits+=1
-          # The actual visible daily-quest lore contains a color code between &f and the hex color.
-          path=root+"/guide_progress.yml"
-          old=sudo("cat",path).stdout
-          new=old.replace("Daily Quests","Misiuni zilnice").replace("Misiuni (Quests)","Misiuni")
-          if new!=old:
-            p=subprocess.run(["sudo","-n","tee",path],input=new,text=True,capture_output=True,timeout=30)
-            if p.returncode: raise RuntimeError("Guide progress write failed: "+p.stderr)
-            edits+=1
-          r=sudo("docker","restart","b0b4d978-4dbe-494d-be90-97913fcc3d78")
-          if r.returncode: raise RuntimeError("Survival restart failed: "+r.stderr)
-          log=""
-          for _ in range(40):
-            log=sudo("tail","-n","800",volume+"/logs/latest.log").stdout
-            if re.search(r"Done \(.*For help, type",log): break
-            time.sleep(5)
-          log=sudo("tail","-n","800",volume+"/logs/latest.log").stdout
-          done=bool(re.search(r"Done \(.*For help, type",log))
-          locale=bool(re.search(r"Using locale ro",log,re.I))
-          guis=re.findall(r"(\d+) GUI menus loaded",log)
-          summary=(f"Final visible menu labels translated; files edited: {edits}\nDeluxeMenus GUIs loaded: {guis[-1] if guis else 'not found'}\n"
-            f"Survival startup complete: {done}; Essentials Romanian locale confirmed: {locale}\nBackup: {backup}\n"
-            "Command names such as /quests, /graves and /ps unhide were left intact so the commands continue to work.")
-          payload=json.dumps({"name":"survival-final-cleanup","head_sha":os.environ["SHA"],"status":"completed","conclusion":"success","output":{"title":"Survival Menu Cleanup Verified","summary":"```text\n"+summary+"\n```"}}).encode()
-          req=urllib.request.Request(f"https://api.github.com/repos/{os.environ['REPO']}/check-runs",data=payload,headers={"Authorization":f"Bearer {os.environ['GH_TOKEN']}","Accept":"application/vnd.github+json","Content-Type":"application/json","User-Agent":"mcbot-survival-menu-cleanup"},method="POST")
+          import os,subprocess,json,urllib.request
+          root="/var/lib/pterodactyl/volumes/b0b4d978-4dbe-494d-be90-97913fcc3d78"
+          cmds=[
+            ("Container state",["sudo","-n","docker","inspect","-f","status={{.State.Status}} started={{.State.StartedAt}} restarts={{.RestartCount}}","b0b4d978-4dbe-494d-be90-97913fcc3d78"]),
+            ("Most recent completion/start markers",["sudo","-n","sh","-c",f"grep -nE 'Done \\(.*For help|Starting minecraft server|Loading server plugin Essentials|Using locale ro|DeluxeMenus.*GUI menus loaded' '{root}/logs/latest.log' | tail -n 20"]),
+            ("Last log lines",["sudo","-n","tail","-n","35",root+"/logs/latest.log"]),
+          ]
+          parts=[]
+          for name,cmd in cmds:
+            r=subprocess.run(cmd,capture_output=True,text=True,timeout=30)
+            parts.append(f"## {name} (rc={r.returncode})\n{r.stdout[:7000]}{r.stderr[:300]}")
+          summary="\n\n".join(parts)
+          payload=json.dumps({"name":"survival-current-startup","head_sha":os.environ["SHA"],"status":"completed","conclusion":"success","output":{"title":"Survival Current Startup State","summary":"```text\n"+summary[:30000]+"\n```"}}).encode()
+          req=urllib.request.Request(f"https://api.github.com/repos/{os.environ['REPO']}/check-runs",data=payload,headers={"Authorization":f"Bearer {os.environ['GH_TOKEN']}","Accept":"application/vnd.github+json","Content-Type":"application/json","User-Agent":"mcbot-survival-startup-state"},method="POST")
           urllib.request.urlopen(req,timeout=20).read()
           PY

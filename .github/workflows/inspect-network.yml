@@ -2690,11 +2690,11 @@ jobs:
                   output, _ = proc.communicate(timeout=3)
                   output = re.sub(r"\x1b\[[0-9;]*m", "", output.decode("utf-8", "replace"))
                   return output
-              except Exception:
+              except Exception as exc:
                   if proc is not None:
                       try: os.killpg(proc.pid, signal.SIGKILL)
                       except Exception: pass
-                  return ""
+                  return f"__ERROR__ {type(exc).__name__}: {exc}"
 
           try:
               state = sudo("docker", "inspect", "-f", "{{.State.Status}} {{.State.StartedAt}}", cid)
@@ -2721,6 +2721,8 @@ jobs:
               check = send_command(f"lp user {player} permission check {permission}" + (" server=survival" if not local_storage else ""))
               equip = send_command(f"execute as {player} run essentials:hat")
               head_check = send_command(f"data get entity {player} Inventory[{{Slot:103b}}]")
+              logs_result = sudo("docker", "logs", "--since", "90s", cid, timeout=20)
+              relevant_logs = "\\n".join(line for line in (logs_result.stdout + logs_result.stderr).splitlines() if any(token in line.lower() for token in (player.lower(), permission.lower(), "end_rod", "end rod")))[:3000]
               current = sudo("docker", "inspect", "-f", "{{.State.Status}} {{.State.StartedAt}}", cid)
               same_process = bool(current and current.returncode == 0 and current.stdout.strip() == "running " + old_started)
               response_text = (response + "\n" + check).lower()
@@ -2753,6 +2755,7 @@ jobs:
               report.append(f"LuckPerms storage={storage}; server-context={server_name}.")
               report.append("Verificare permisiune: " + ("confirmată" if verified_by_json or verified_by_console else "fără răspuns confirmabil"))
               report.append("Verificare End Rod în slotul capului: " + ("confirmată" if verified_end_rod else "neconfirmată; slot ocupat, jucător offline sau consola nu a răspuns"))
+              report.append("Diagnostic consolă: " + json.dumps({"lp_set":response,"lp_check":check,"hat":equip,"head":head_check,"logs":relevant_logs}, ensure_ascii=False)[:4000])
               report.append("Survival a rămas pornit cu același proces; fără restart/deconectări. Alte servere nu au fost modificate.")
               conclusion = "success" if (verified_by_json or verified_by_console) and verified_end_rod else "failure"
           except Exception as exc:

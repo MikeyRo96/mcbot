@@ -63,6 +63,11 @@ on:
         required: false
         type: boolean
         default: false
+      add_survival_player_name_scoreboard:
+        description: Back up Survival TAB config, add the player's name above Grad on the scoreboard, restart and verify Survival
+        required: false
+        type: boolean
+        default: false
       rollback_tab_ping_spoof:
         description: Restore backed-up TAB configs and restart affected backends
         required: false
@@ -964,6 +969,97 @@ jobs:
           summary="\n".join(report)
           payload=json.dumps({"name":"tab-ping-spoof-apply-report","head_sha":os.environ["SHA"],"status":"completed","conclusion":conclusion,"output":{"title":"TAB Display Ping Spoof Apply Report","summary":"```text\n"+summary+"\n```"}}).encode()
           req=urllib.request.Request(f"https://api.github.com/repos/{os.environ['REPO']}/check-runs",data=payload,headers={"Authorization":f"Bearer {os.environ['GH_TOKEN']}","Accept":"application/vnd.github+json","Content-Type":"application/json","User-Agent":"mcbot-tab-ping-spoof"},method="POST")
+          urllib.request.urlopen(req,timeout=20).read()
+          if conclusion!="success": raise SystemExit(1)
+          PY
+
+  apply_survival_scoreboard_player_name:
+    if: ${{ inputs.add_survival_player_name_scoreboard == true }}
+    needs: [wait_for_survival]
+    runs-on: self-hosted
+    timeout-minutes: 20
+    steps:
+      - name: Back up, add the Survival scoreboard player name, restart, and verify boot
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+        run: |
+          python3 - <<'PY'
+          import os,subprocess,json,urllib.request,time,re,datetime
+          cid="b0b4d978-4dbe-494d-be90-97913fcc3d78"
+          config="/var/lib/pterodactyl/volumes/"+cid+"/plugins/TAB/config.yml"
+          anchor="- '&8| &#FFBE5C☀ &fGrad &7· &#FFBE5C%vault_prefix%'"
+          player_line="- '&8| &#D7AB93☻ &fJucător &7· &#D7AB93%player%'"
+          report=[]; conclusion="failure"; changed=False; restarted=False; backup=""
+          def sudo(*args,input=None,timeout=30):
+              return subprocess.run(["sudo","-n",*args],input=input,capture_output=True,text=True,timeout=timeout)
+          def boot_and_tab_ready():
+              for _ in range(240):
+                  state=sudo("docker","inspect","-f","{{.State.Status}}",cid)
+                  logs=sudo("tail","-n","2500",f"/var/lib/pterodactyl/volumes/{cid}/logs/latest.log")
+                  if state.returncode==0 and state.stdout.strip()=="running" and logs.returncode==0:
+                      starts=list(re.finditer(r"Starting minecraft server version",logs.stdout))
+                      dones=list(re.finditer(r"Done \(.*For help, type",logs.stdout))
+                      enabled=list(re.finditer(r"\[TAB\].*(?:Enabled|enabling)\b",logs.stdout,re.I))
+                      if starts and dones and dones[-1].start()>starts[-1].start():
+                          start=starts[-1].start(); done=dones[-1].start()
+                          if any(start<m.start()<done for m in enabled): return True
+                  time.sleep(3)
+              return False
+          try:
+              state=sudo("docker","inspect","-f","{{.State.Status}}",cid)
+              if state.returncode or state.stdout.strip()!="running": raise RuntimeError("Survival is not running; no config changed")
+              jars=sudo("find",f"/var/lib/pterodactyl/volumes/{cid}/plugins","-maxdepth","1","-type","f","-iname","*.jar","-printf","%f\n")
+              if jars.returncode or not any(re.search(r"(^|[-_.])tab([-. _]|$)",x,re.I) for x in jars.stdout.splitlines()): raise RuntimeError("TAB plugin jar not found; no config changed")
+              current=sudo("cat",config)
+              if current.returncode: raise RuntimeError("Could not read Survival TAB config; no config changed")
+              lines=current.stdout.splitlines(keepends=True)
+              anchors=[i for i,line in enumerate(lines) if line.rstrip("\r\n")==anchor]
+              if len(anchors)!=1: raise RuntimeError(f"Expected one exact Grad scoreboard line, found {len(anchors)}; no config changed")
+              idx=anchors[0]
+              if any("%player%" in line and re.search(r"Juc[aă]tor|Nume",line,re.I) for line in lines[max(0,idx-5):idx]):
+                  report=["The Survival scoreboard already has a player-name row immediately above Grad; no restart needed."]
+                  conclusion="success"
+              else:
+                  stamp=datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%d-%H%M%S")
+                  backup_dir=f"/var/lib/pterodactyl/backups/mcbot-survival-scoreboard-name-{stamp}"
+                  if sudo("mkdir","-p",backup_dir).returncode: raise RuntimeError("Could not create backup directory; no config changed")
+                  backup=backup_dir+"/TAB-config.yml"
+                  if sudo("cp","-a",config,backup).returncode: raise RuntimeError("Could not back up TAB config; no config changed")
+                  indent=lines[idx][:len(lines[idx])-len(lines[idx].lstrip())]
+                  lines.insert(idx,indent+player_line+"\n")
+                  updated="".join(lines)
+                  written=sudo("tee",config,input=updated,timeout=20)
+                  if written.returncode: raise RuntimeError("Could not write Survival TAB config")
+                  changed=True
+                  check=sudo("cat",config)
+                  if check.returncode or check.stdout.count(player_line)!=1 or check.stdout.find(player_line)>check.stdout.find(anchor): raise RuntimeError("Scoreboard config read-back failed")
+                  restarted=True
+                  r=sudo("docker","restart",cid,timeout=180)
+                  if r.returncode: raise RuntimeError("Survival restart command failed")
+                  if not boot_and_tab_ready(): raise RuntimeError("Survival did not show Paper Done and TAB enabled after restart")
+                  report=["Added a TAB scoreboard row showing the current player's name immediately above Grad on Survival.","Placeholder: %player% (TAB internal player-name placeholder).",f"Exact original config backup: {backup}","Survival restart completed; Paper boot and TAB enable were verified from the latest startup log."]
+                  conclusion="success"
+          except Exception as exc:
+              report.append(f"ERROR: {type(exc).__name__}: {exc}")
+              if changed and backup:
+                  restored=sudo("cp","-a",backup,config)
+                  if restored.returncode:
+                      report.append("Automatic rollback failed: could not restore the exact TAB config backup.")
+                  else:
+                      report.append("Restored the exact TAB config backup.")
+                      if restarted:
+                          rr=sudo("docker","restart",cid,timeout=180)
+                          if rr.returncode:
+                              report.append("Rollback config restored, but rollback restart command failed.")
+                          elif boot_and_tab_ready():
+                              report.append("Survival boot and TAB enable verified after config rollback.")
+                          else:
+                              report.append("Rollback restart was attempted, but boot could not be verified.")
+          summary="\n".join(report)
+          payload=json.dumps({"name":"survival-scoreboard-player-name-update","head_sha":os.environ["SHA"],"status":"completed","conclusion":conclusion,"output":{"title":"Survival Scoreboard Player Name Update","summary":"```text\n"+summary[:20000]+"\n```"}}).encode()
+          req=urllib.request.Request(f"https://api.github.com/repos/{os.environ['REPO']}/check-runs",data=payload,headers={"Authorization":f"Bearer {os.environ['GH_TOKEN']}","Accept":"application/vnd.github+json","Content-Type":"application/json","User-Agent":"mcbot-survival-scoreboard-update"},method="POST")
           urllib.request.urlopen(req,timeout=20).read()
           if conclusion!="success": raise SystemExit(1)
           PY

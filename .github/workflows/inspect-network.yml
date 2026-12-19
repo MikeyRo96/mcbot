@@ -486,65 +486,90 @@ jobs:
     runs-on: self-hosted
     timeout-minutes: 3
     steps:
-      - name: Sample active player TCP RTTs in the Velocity namespace without logging addresses
+      - name: Sample anonymized TCP RTTs on Velocity and direct OneBlock connections
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPO: ${{ github.repository }}
           SHA: ${{ github.sha }}
         run: |
           python3 - <<'PY'
-          import os, subprocess, json, urllib.request, re, time, statistics
+          import os, subprocess, json, urllib.request, re, time, statistics, ipaddress
           proxy="f32ad6e8-551b-483d-bcca-fcc3fb593036"
-          cfg="/var/lib/pterodactyl/volumes/f32ad6e8-551b-483d-bcca-fcc3fb593036/velocity.toml"
+          backend="12962e8c-2b72-4100-85a4-eea0b44d5b70"
+          root="/var/lib/pterodactyl/volumes/"
+          cfg=root+proxy+"/velocity.toml"
           def run(args,timeout=15):
               try: return subprocess.run(args,capture_output=True,text=True,timeout=timeout)
-              except Exception as e: return None
-          report=[]
+              except Exception: return None
           def pct(values,p):
               if not values: return None
               vals=sorted(values); return vals[min(len(vals)-1,int((len(vals)-1)*p))]
+          def process_pid(cid):
+              r=run(["sudo","-n","docker","inspect","-f","{{.State.Pid}}",cid])
+              pid=r.stdout.strip() if r and r.returncode==0 else ""
+              return pid if pid.isdigit() and pid!="0" else ""
+          def sample(pid,port,public_only=False):
+              result=run(["sudo","-n","nsenter","-t",pid,"-n","ss","-Htin","state","established"],timeout=10)
+              if not result or result.returncode: return 0,[],False,set()
+              current=False; count=0; rtts=[]; retrans=False; algs=set()
+              for line in result.stdout.splitlines():
+                  fields=line.split()
+                  if fields and fields[0]=="ESTAB":
+                      current=len(fields)>=5 and fields[3].rsplit(":",1)[-1]==str(port)
+                      if current and public_only:
+                          peer=fields[4].rsplit(":",1)[0].strip("[]")
+                          try:
+                              address=ipaddress.ip_address(peer)
+                              if address.ipv4_mapped: address=address.ipv4_mapped
+                              current=address.is_global
+                          except ValueError: current=False
+                      if current: count+=1
+                  if current:
+                      if fields and fields[0] in {"bbr","cubic","reno"}: algs.add(fields[0])
+                      rtts.extend(float(x) for x in re.findall(r"\brtt:([0-9.]+)/",line))
+                      retrans=retrans or any(int(x)>0 for x in re.findall(r"\bretrans:([0-9]+)/[0-9]+",line))
+              return count,rtts,retrans,algs
+          report=[]; proxy_values=[]; proxy_sample_medians=[]; proxy_counts=[]; proxy_retrans=0; proxy_algorithms=set(); proxy_samples=0
+          direct_values=[]; direct_medians=[]; direct_counts=[]; direct_retrans=0; direct_samples=0
           try:
               text=run(["sudo","-n","cat",cfg])
               m=re.search(r'^\s*bind\s*=\s*"[^"]*:([0-9]+)"',text.stdout,re.M) if text and text.returncode==0 else None
-              port=int(m.group(1)) if m else 25565
-              p=run(["sudo","-n","docker","inspect","-f","{{.State.Pid}}",proxy])
-              pid=p.stdout.strip() if p and p.returncode==0 else ""
-              if not pid or not pid.isdigit() or pid=="0": raise RuntimeError("Velocity container is not running")
-              rtts=[]; sample_medians=[]; counts=[]; retrans_samples=0; success_samples=0; algorithms=set()
+              proxy_port=int(m.group(1)) if m else 25565
+              proxy_pid=process_pid(proxy)
+              if not proxy_pid: raise RuntimeError("Velocity container is not running")
+              props=run(["sudo","-n","cat",root+backend+"/server.properties"])
+              pm=re.search(r"^server-port=(\d+)",props.stdout,re.M) if props and props.returncode==0 else None
+              backend_port=int(pm.group(1)) if pm else 25569
+              backend_pid=process_pid(backend)
               for _ in range(30):
-                  r=run(["sudo","-n","nsenter","-t",pid,"-n","ss","-Htin","state","established"],timeout=10)
-                  if r and r.returncode==0:
-                      current=False; in_port=0; sample_rtt=[]; sample_retrans=False
-                      for line in r.stdout.splitlines():
-                          fields=line.split()
-                          if fields and fields[0]=="ESTAB":
-                              current=len(fields)>=5 and fields[3].rsplit(":",1)[-1]==str(port)
-                              if current: in_port+=1
-                          if current:
-                              if fields and fields[0] in {"bbr","cubic","reno"}: algorithms.add(fields[0])
-                              sample_rtt.extend(float(x) for x in re.findall(r"\brtt:([0-9.]+)/",line))
-                              sample_retrans=sample_retrans or any(int(x)>0 for x in re.findall(r"\bretrans:([0-9]+)/[0-9]+",line))
-                      counts.append(in_port)
-                      if sample_rtt:
-                          success_samples+=1; rtts.extend(sample_rtt); sample_medians.append(statistics.median(sample_rtt))
-                      if sample_retrans: retrans_samples+=1
-                  else: counts.append(0)
+                  n,vals,retrans,algs=sample(proxy_pid,proxy_port)
+                  proxy_counts.append(n); proxy_algorithms.update(algs)
+                  if vals:
+                      proxy_samples+=1; proxy_values.extend(vals); proxy_sample_medians.append(statistics.median(vals))
+                  if retrans: proxy_retrans+=1
+                  if backend_pid:
+                      n,vals,retrans,_=sample(backend_pid,backend_port,public_only=True)
+                      direct_counts.append(n)
+                      if vals:
+                          direct_samples+=1; direct_values.extend(vals); direct_medians.append(statistics.median(vals))
+                      if retrans: direct_retrans+=1
                   time.sleep(1)
-              report.append(f"Velocity configured listener port: {port}")
-              report.append(f"Samples: 30 over 30 seconds; addresses were not recorded")
-              report.append(f"Observed player TCP sockets: peak={max(counts,default=0)}, samples with RTT={success_samples}/30")
-              report.append("TCP congestion algorithms observed: "+(", ".join(sorted(algorithms)) if algorithms else "none"))
-              if rtts:
-                  report.append(f"RTT ms across active sockets/samples: min={min(rtts):.2f}, median={statistics.median(rtts):.2f}, p95={pct(rtts,.95):.2f}, max={max(rtts):.2f}")
-                  report.append(f"Per-sample median RTT ms: min={min(sample_medians):.2f}, median={statistics.median(sample_medians):.2f}, p95={pct(sample_medians,.95):.2f}, max={max(sample_medians):.2f}")
-                  report.append(f"Samples with TCP retransmission activity: {retrans_samples}/30")
-              else: report.append("No matching active player TCP RTTs were available; ensure a player is online on the public listener during the sample.")
+              report.append(f"Samples: 30 over 30 seconds; no IP addresses or player names recorded")
+              report.append(f"Velocity public listener port {proxy_port}: peak sockets={max(proxy_counts,default=0)}, samples with RTT={proxy_samples}/30, TCP algorithms={','.join(sorted(proxy_algorithms)) or 'none'}")
+              if proxy_values:
+                  report.append(f"Velocity client-facing TCP RTT ms: min={min(proxy_values):.2f}, median={statistics.median(proxy_values):.2f}, p95={pct(proxy_values,.95):.2f}, max={max(proxy_values):.2f}; retransmission samples={proxy_retrans}/30")
+                  report.append(f"Velocity per-sample median RTT ms: min={min(proxy_sample_medians):.2f}, median={statistics.median(proxy_sample_medians):.2f}, p95={pct(proxy_sample_medians,.95):.2f}, max={max(proxy_sample_medians):.2f}")
+              else: report.append("No client sockets matched the Velocity listener during this window")
+              report.append(f"OneBlock direct-public TCP port {backend_port}: peak sockets={max(direct_counts,default=0)}, samples with RTT={direct_samples}/30 (private proxy-to-backend sockets excluded)")
+              if direct_values:
+                  report.append(f"OneBlock direct-client TCP RTT ms: min={min(direct_values):.2f}, median={statistics.median(direct_values):.2f}, p95={pct(direct_values,.95):.2f}, max={max(direct_values):.2f}; retransmission samples={direct_retrans}/30")
+              elif not backend_pid: report.append("OneBlock container was not running; no backend-namespace RTT sample")
+              else: report.append("No direct public-client TCP sockets matched OneBlock; players routed through Velocity are measured in the proxy section")
               conclusion="success"
           except Exception as e:
-              report.append(f"ERROR: {type(e).__name__}: {e}")
-              conclusion="failure"
+              report.append(f"ERROR: {type(e).__name__}: {e}"); conclusion="failure"
           summary="\n".join(report)
-          payload=json.dumps({"name":"velocity-live-player-rtt-audit","head_sha":os.environ["SHA"],"status":"completed","conclusion":conclusion,"output":{"title":"Anonymized Live Velocity RTT Audit","summary":"```text\n"+summary+"\n```"}}).encode()
+          payload=json.dumps({"name":"velocity-live-player-rtt-audit","head_sha":os.environ["SHA"],"status":"completed","conclusion":conclusion,"output":{"title":"Anonymized Live Player TCP RTT Audit","summary":"```text\n"+summary+"\n```"}}).encode()
           req=urllib.request.Request(f"https://api.github.com/repos/{os.environ['REPO']}/check-runs",data=payload,headers={"Authorization":f"Bearer {os.environ['GH_TOKEN']}","Accept":"application/vnd.github+json","Content-Type":"application/json","User-Agent":"mcbot-live-rtt-audit"},method="POST")
           urllib.request.urlopen(req,timeout=20).read()
           if conclusion!="success": raise SystemExit(1)

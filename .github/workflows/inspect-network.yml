@@ -1579,7 +1579,7 @@ jobs:
                   relevant=[]
                   for line in log.stdout.splitlines():
                       if re.search(r"(ERROR|WARN|Exception|failed|could not|invalid|unknown command)",line,re.I) and re.search(r"(DeluxeMenus|Koth|KOTH|menu|GUI|LuckPerms)",line,re.I):
-                          if re.search(r"player|uuid|address|password|token|issued server command|Async Chat Thread|Not Secure|➠",line,re.I): continue
+                          if re.search(r"player|uuid|address|password|token|issued server command|Async Chat Thread|Not Secure|➠|permissions lag notice|Getting group for",line,re.I): continue
                           line=re.sub(r"\\b(?:\\d{1,3}\\.){3}\\d{1,3}\\b","[ip-redacted]",line)
                           relevant.append(line[:350])
                   report.append("Recent menu/plugin warning/error lines (filtered):\n"+("\n".join(relevant[-20:]) if relevant else "none found"))
@@ -1626,6 +1626,16 @@ jobs:
                   esg=run("grep","-nE","action:.*TRANSACTION|type:.*(CONFIRM|Confirm)",root+"/plugins/EconomyShopGUI/config.yml")
                   esg_lines=esg.stdout.splitlines() if esg and esg.returncode==0 else []
                   report.append("EconomyShopGUI transaction enum lines: "+("; ".join(x[:250] for x in esg_lines[:40]) if esg_lines else "config unavailable or no matching values"))
+                  esg_config=run("cat",root+"/plugins/EconomyShopGUI/config.yml")
+                  screen_lines=[]; current_screen=None
+                  if esg_config and esg_config.returncode==0:
+                      for row in esg_config.stdout.splitlines():
+                          head=re.match(r"^(buy-screen|sell-screen|shopstand-buy-screen|shopstand-sell-screen)\s*:",row)
+                          if head: current_screen=head.group(1); screen_lines.append(row); continue
+                          if row and not row[0].isspace() and not row.lstrip().startswith("#"): current_screen=None
+                          if current_screen and re.search(r"(^|\s)(size|rows|slot|action|type|item|material)(\s*:|\s*=)",row,re.I):
+                              if not re.search(r"password|secret|token|database|player_name",row,re.I): screen_lines.append(row[:250])
+                  report.append("EconomyShopGUI screen layout keys:\n"+("\n".join(screen_lines[:100]) if screen_lines else "config unavailable or no layout keys found"))
                   if log and log.returncode==0:
                       rows=log.stdout.splitlines(); failures=[]
                       for i,line in enumerate(rows):

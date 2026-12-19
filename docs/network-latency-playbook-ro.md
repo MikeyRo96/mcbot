@@ -115,3 +115,16 @@ Această completare extinde eșantionul de surse; **nu înseamnă că fiecare pr
 2. **Experiment reversibil doar cu A/B:** BBR vs CUBIC (server-side TCP), alte profile QoS, VPN de gaming pentru o rută ISP anume, prag de compresie/distances dacă transferul chunk-urilor ori resursele serverului sunt bottleneck.
 3. **Low confidence / hype:** DNS ca reducere a pingului după connect, „0 ping”, valori universale pentru registry/NIC, dezactivare autotuning/offloads, „gaming mode” care doar marchează DSCP, VPN garantat, executarea tuturor optimizatoarelor dintr-un click.
 4. **În această sesiune nu am modificat PC-ul/routerul jucătorului, nu am instalat moduri/plugins noi și nu am schimbat ruta/datacenterul.** Acestea nu sunt accesibile doar din controlul VPS, iar instalarea unui mod pe Paper/Velocity poate schimba jocul ori poate întrerupe conectivitatea.
+
+## Cazul concret: conexiunea Digi România → Contabo (audit 3 decembrie 2026)
+
+Utilizatorul a furnizat IP-ul public al clientului; prefixul care îl cuprinde este listat de sursele de rutare ca DIGI ROMANIA / AS8708 ([IPregistry](https://ipregistry.co/AS8708), [IPAPI ASN record](https://ipapi.is/asn/8708.html)). IP-ul serverului este anunțat de Contabo / AS51167 conform datelor furnizate și lookup-urilor de rețea; bazele de geolocație nu concordă: unele îl plasează în Lauterbourg, Franța, iar DB-IP îl etichetează Londra. PTR-ul Contabo și informațiile hosterului indică o infrastructură europeană, dar geolocația IP nu este dovadă a rack-ului sau a traseului BGP efectiv. Prin urmare, nu prezentăm orașul ca fapt stabilit.
+
+A fost rulat un audit read-only pe VPS, în namespace-ul hostului, pe durata de 10 secunde (workflow run `50466926581`; verificare din GitHub Actions). În fereastra respectivă:
+
+- `eth0`: aprox. RX 6.4 kB/s (61 pachete/s), TX 23.4 kB/s (68 pachete/s); fără erori/drop-uri noi la interfață.
+- Kernel TCP: +0 `ListenDrops`, +0 `ListenOverflows`, +0 `SyncookiesSent`, +0 request-queue/backlog drops; +2 `TcpRetransSegs` și +4 resetări outbound.
+- Softnet: 0 drop-uri; CPU steal 0 în mostrele `vmstat`.
+- `fq_codel` arăta 39 drop-uri cumulative din aproximativ 36.2 milioane pachete transmise de la instalarea qdisc-ului; contorul nu spune când s-au întâmplat. Asta nu indică singur un flood și rata cumulativă este foarte mică.
+
+**Verdict strict:** acest sample nu arată flood sau saturare a VPS-ului. Nu demonstrează că nu a existat un flood înainte/după, iar un flood volumetric filtrat upstream de Contabo poate să nu apară drept drop la interfața VM. Nu avem încă loguri de intrare cu surse/ratelimit de edge, o serie de măsurători în timpul spike-ului sau client-side route trace. Deci „exact cauza” celor 100+ ms nu poate fi stabilită din acest audit. `39–40 ms` poate fi o bază plauzibilă pentru o conexiune România–host european; spike-urile necesită măsurarea simultană către gateway-ul Digi și server în timp ce problema se întâmplă.

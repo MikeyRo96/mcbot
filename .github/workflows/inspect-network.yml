@@ -299,12 +299,46 @@ jobs:
                       vals=[int(x,16) for x in line.split()]
                       for j in range(3): totals[j]+=vals[j]
               return totals
-          before=counters(); soft_before=softnet(); time.sleep(10); after=counters(); soft_after=softnet()
+          def link_load():
+              result={}
+              with open("/proc/net/dev") as f:
+                  for line in f.readlines()[2:]:
+                      if ":" not in line: continue
+                      name,raw=line.split(":",1); vals=[int(x) for x in raw.split()]
+                      if len(vals)>=16: result[name.strip()]=(vals[0],vals[1],vals[8],vals[9])
+              return result
+          def proc_stats(path,section_prefix):
+              result={}
+              try: lines=open(path).readlines()
+              except OSError: return result
+              for i in range(0,len(lines)-1,2):
+                  if lines[i].startswith(section_prefix+":") and lines[i+1].startswith(section_prefix+":"):
+                      keys=lines[i].split()[1:]; vals=lines[i+1].split()[1:]
+                      result.update({section_prefix+key:int(value) for key,value in zip(keys,vals)})
+              return result
+          def tcp_stats():
+              return {**proc_stats("/proc/net/netstat","TcpExt"),**proc_stats("/proc/net/snmp","Tcp")}
+          before=counters(); soft_before=softnet(); load_before=link_load(); tcp_before=tcp_stats()
+          time.sleep(10)
+          after=counters(); soft_after=softnet(); load_after=link_load(); tcp_after=tcp_stats()
           delta=[]
           for name,now in after.items():
               old=before.get(name,(0,0,0,0)); change=[now[i]-old[i] for i in range(4)]
               delta.append(f"{name}: rx_err={change[0]}, rx_drop={change[1]}, tx_err={change[2]}, tx_drop={change[3]}")
           out.append("## Interface error/drop deltas over 10s\n"+"\n".join(delta))
+          load_lines=[]
+          for name,now in load_after.items():
+              old=load_before.get(name,(0,0,0,0))
+              rx_b,rx_p,tx_b,tx_p=[now[i]-old[i] for i in range(4)]
+              load_lines.append(f"{name}: RX={rx_b/10:.0f} B/s, {rx_p/10:.1f} pkt/s; TX={tx_b/10:.0f} B/s, {tx_p/10:.1f} pkt/s")
+          out.append("## Interface traffic rates over 10s (directional volume only; not attack attribution)\n"+"\n".join(load_lines))
+          interesting=("TcpExtListenOverflows","TcpExtListenDrops","TcpExtSyncookiesSent","TcpExtTCPReqQFullDrop","TcpExtTCPReqQFullDoCookies","TcpExtTCPBacklogDrop","TcpRetransSegs","TcpInErrs","TcpOutRsts")
+          tcp_lines=[]
+          for key in interesting:
+              if key in tcp_after:
+                  d=tcp_after[key]-tcp_before.get(key,tcp_after[key])
+                  tcp_lines.append(f"{key}: +{d} over 10s")
+          out.append("## TCP overload/retransmit indicators over 10s (host namespace)\n"+("\n".join(tcp_lines) if tcp_lines else "Counters unavailable"))
           out.append("## Softnet counter deltas over 10s\n"+str([soft_after[i]-soft_before[i] for i in range(3)])+" (processed, dropped, time_squeeze)")
           if shutil.which("vmstat"):
               add("vmstat 1 5; final sample includes CPU steal (st)",["vmstat","1","5"],timeout=10)

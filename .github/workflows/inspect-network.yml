@@ -1608,6 +1608,9 @@ jobs:
               if name=="Lobby":
                   stdin_state=run("docker","inspect","-f","OpenStdin={{.Config.OpenStdin}} TTY={{.Config.Tty}}",cid)
                   report.append("Lobby console attachment capability (container metadata only): "+(stdin_state.stdout.strip() if stdin_state and stdin_state.returncode==0 else "unavailable"))
+              if name=="Lobby":
+                  stdin_state=run("docker","inspect","-f","OpenStdin={{.Config.OpenStdin}} TTY={{.Config.Tty}}",cid)
+                  report.append("Lobby console attachment capability (container metadata only): "+(stdin_state.stdout.strip() if stdin_state and stdin_state.returncode==0 else "unavailable"))
               jars=run("find",root+"/plugins","-maxdepth","1","-type","f","-iname","*.jar","-printf","%f\\n")
               matched=[x for x in jars.stdout.splitlines() if re.search(r"deluxemenus|koth|chest|menu|luckperms|placeholderapi|vault",x,re.I)] if jars and jars.returncode==0 else []
               report.append("Relevant plugin jars: "+(", ".join(matched[:40]) if matched else "none found/unavailable"))

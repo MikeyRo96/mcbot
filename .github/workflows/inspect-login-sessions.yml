@@ -1,0 +1,61 @@
+name: Inspect authentication session settings (read only)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  checks: write
+  contents: read
+
+jobs:
+  inspect_auth:
+    runs-on: self-hosted
+    timeout-minutes: 3
+    steps:
+      - name: Inspect authentication plugins and session timeout settings without printing secrets
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+        run: |
+          python3 - <<'PY'
+          import os, subprocess, json, urllib.request, re
+          volumes = {
+              "Lobby": "df7b528b-6e27-4f9a-86be-d9fc813b7a81",
+              "Survival": "b0b4d978-4dbe-494d-be90-97913fcc3d78",
+              "OneBlock": "12962e8c-2b72-4100-85a4-eea0b44d5b70",
+              "BoxPvP": "5dd89bb1-9ce8-4be6-a3c4-30b4de7f23b3",
+          }
+          output=[]
+          def sudo(*args):
+              return subprocess.run(["sudo", "-n", *args], capture_output=True, text=True, timeout=20)
+          for name, ident in volumes.items():
+              root=f"/var/lib/pterodactyl/volumes/{ident}"
+              output.append(f"## {name}")
+              jars=sudo("find", f"{root}/plugins", "-maxdepth", "1", "-type", "f", "-iname", "*.jar", "-printf", "%f\n")
+              matched=[x for x in jars.stdout.splitlines() if re.search(r"auth|login|premium|fastlogin",x,re.I)]
+              output.append("Authentication-related plugin jars: " + (", ".join(sorted(matched)) if matched else "none found"))
+              dirs=sudo("find", f"{root}/plugins", "-maxdepth", "2", "-type", "d", "-printf", "%p\n")
+              authdirs=[p for p in dirs.stdout.splitlines() if re.search(r"auth|login|premium",p,re.I)]
+              found=False
+              for d in authdirs:
+                  files=sudo("find", d, "-maxdepth", "2", "-type", "f", "\\(", "-iname", "config.yml", "-o", "-iname", "config.yaml", "-o", "-iname", "settings.yml", "\\)", "-printf", "%p\n")
+                  for path in files.stdout.splitlines()[:10]:
+                      r=sudo("cat",path)
+                      if r.returncode: continue
+                      selected=[]
+                      for n,line in enumerate(r.stdout.splitlines(),1):
+                          if re.search(r"session|timeout|remember",line,re.I) and not re.search(r"password|secret|token|salt|database|credential",line,re.I):
+                              selected.append(f"{n}: {line.strip()[:240]}")
+                      if selected:
+                          found=True
+                          output.append(f"{os.path.basename(d)} config ({os.path.basename(path)}):")
+                          output.extend(selected[:40])
+              if not found: output.append("No session/timeout keys found in authentication plugin config files.")
+              sp=sudo("grep", "-E", "^(online-mode|enforce-secure-profile)=", f"{root}/server.properties")
+              if sp.returncode==0: output.append("server.properties: "+sp.stdout.strip().replace("\n", "; "))
+          summary="\n".join(output)
+          payload=json.dumps({"name":"authentication-session-settings-audit","head_sha":os.environ["SHA"],"status":"completed","conclusion":"success","output":{"title":"Read-only Login Session Audit","summary":"```text\n"+summary[:50000]+"\n```"}}).encode()
+          req=urllib.request.Request(f"https://api.github.com/repos/{os.environ['REPO']}/check-runs",data=payload,headers={"Authorization":f"Bearer {os.environ['GH_TOKEN']}","Accept":"application/vnd.github+json","Content-Type":"application/json","User-Agent":"mcbot-auth-session-inspector"},method="POST")
+          urllib.request.urlopen(req,timeout=20).read()
+          PY

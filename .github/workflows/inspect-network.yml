@@ -508,6 +508,16 @@ jobs:
               r=run(["sudo","-n","docker","inspect","-f","{{.State.Pid}}",cid])
               pid=r.stdout.strip() if r and r.returncode==0 else ""
               return pid if pid.isdigit() and pid!="0" else ""
+          def state_histogram(pid):
+              result=run(["sudo","-n","nsenter","-t",pid,"-n","ss","-Htan"],timeout=10)
+              counts={}
+              if not result or result.returncode: return counts,"state-table read failed"
+              for line in result.stdout.splitlines():
+                  fields=line.split()
+                  if len(fields)>=4 and fields[3].rsplit(":",1)[-1].isdigit():
+                      key=(fields[3].rsplit(":",1)[-1],fields[0])
+                      counts[key]=counts.get(key,0)+1
+              return counts,""
           def sample(pid,port,public_only=False):
               result=run(["sudo","-n","nsenter","-t",pid,"-n","ss","-Htin","state","established"],timeout=10)
               if not result: return 0,[],False,set(),{},"command execution error"
@@ -546,6 +556,8 @@ jobs:
               pm=re.search(r"^server-port=(\d+)",props.stdout,re.M) if props and props.returncode==0 else None
               backend_port=int(pm.group(1)) if pm else 25569
               backend_pid=process_pid(backend)
+              proxy_states,proxy_state_error=state_histogram(proxy_pid)
+              backend_states,backend_state_error=state_histogram(backend_pid) if backend_pid else ({},"container not running")
               for _ in range(30):
                   n,vals,retrans,algs,ports,error=sample(proxy_pid,proxy_port)
                   if error: proxy_errors[error]=proxy_errors.get(error,0)+1
@@ -563,7 +575,10 @@ jobs:
                           direct_samples+=1; direct_values.extend(vals); direct_medians.append(statistics.median(vals))
                       if retrans: direct_retrans+=1
                   time.sleep(1)
-              report.append(f"Samples: 30 over 30 seconds; no IP addresses or player names recorded")
+              report.append("Samples: 30 over 30 seconds; no IP addresses or player names recorded")
+              state_text=", ".join(f"{p}/{state}:{n}" for (p,state),n in sorted(proxy_states.items())) or "none"
+              listeners=", ".join(sorted(p for (p,state) in proxy_states if state=="LISTEN")) or "none"
+              report.append(f"Velocity TCP states by local port: {state_text}; listening ports={listeners}"+(f"; {proxy_state_error}" if proxy_state_error else ""))
               report.append(f"Velocity public listener port {proxy_port}: peak sockets={max(proxy_counts,default=0)}, samples with RTT={proxy_samples}/30, TCP algorithms={','.join(sorted(proxy_algorithms)) or 'none'}")
               report.append("Velocity established-socket local-port histogram (max simultaneous counts, no addresses): "+(", ".join(f"{p}:{n}" for p,n in sorted(proxy_ports.items())) or "none"))
               if proxy_errors: report.append("Velocity socket-inspection errors: "+", ".join(f"{e} x{n}" for e,n in proxy_errors.items()))
@@ -572,6 +587,9 @@ jobs:
                   report.append(f"Velocity per-sample median RTT ms: min={min(proxy_sample_medians):.2f}, median={statistics.median(proxy_sample_medians):.2f}, p95={pct(proxy_sample_medians,.95):.2f}, max={max(proxy_sample_medians):.2f}")
               elif proxy_errors: report.append("Velocity client RTT unavailable because one or more socket-table reads failed")
               else: report.append("No client sockets matched the Velocity listener during this window")
+              backend_state_text=", ".join(f"{p}/{state}:{n}" for (p,state),n in sorted(backend_states.items())) or "none"
+              backend_listeners=", ".join(sorted(p for (p,state) in backend_states if state=="LISTEN")) or "none"
+              report.append(f"OneBlock TCP states by local port: {backend_state_text}; listening ports={backend_listeners}"+(f"; {backend_state_error}" if backend_state_error else ""))
               report.append(f"OneBlock direct-public TCP port {backend_port}: peak sockets={max(direct_counts,default=0)}, samples with RTT={direct_samples}/30 (private proxy-to-backend sockets excluded)")
               report.append("OneBlock established-socket local-port histogram (all peers; max simultaneous counts, no addresses): "+(", ".join(f"{p}:{n}" for p,n in sorted(direct_ports.items())) or "none"))
               if direct_errors: report.append("OneBlock socket-inspection errors: "+", ".join(f"{e} x{n}" for e,n in direct_errors.items()))

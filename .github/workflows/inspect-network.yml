@@ -1774,7 +1774,7 @@ jobs:
                       except Exception: pass
                   return ""
           def reload_success(output):
-              return bool(re.search(r"configuration and database have been reloaded correctly|config(?:uration)?[^\n]{0,80}reload(?:ed)?[^\n]{0,40}(?:success|correct)|reload(?:ed)?[^\n]{0,80}(?:success|correct)",output,re.I))
+              return bool(re.search(r"configuration and database have been reloaded correctly|config(?:uration)?[^\n]{0,80}reload(?:ed)?[^\n]{0,40}(?:success|correct)|reload(?:ed)?[^\n]{0,80}(?:success|correct)|reincarcat[^\n]{0,80}corect|reîncărcat[^\n]{0,80}corect",output,re.I))
           try:
               state=sudo("docker","inspect","-f","{{.State.Status}} {{.State.StartedAt}}",cid)
               if state.returncode or not state.stdout.strip().startswith("running "): raise RuntimeError("Lobby is not running; no files changed")
@@ -1787,9 +1787,12 @@ jobs:
               if read.returncode: raise RuntimeError("AuthMe config not readable; no files changed")
               original=read.stdout
               matches=list(re.finditer(r"(?m)^(\s*maxRegPerIp\s*:\s*)1(\s*(?:#.*)?)$",original,re.I))
+              display_matches=list(re.finditer(r"(?m)^(\s*displayOtherAccounts\s*:\s*)true(\s*(?:#.*)?)$",original,re.I))
               if len(matches)!=1: raise RuntimeError(f"Expected one maxRegPerIp: 1 setting; found {len(matches)}; no files changed")
+              if len(display_matches)!=1: raise RuntimeError(f"Expected one displayOtherAccounts: true setting; found {len(display_matches)}; no files changed")
               updated=re.sub(r"(?m)^(\s*maxRegPerIp\s*:\s*)1(\s*(?:#.*)?)$",r"\g<1>5\g<2>",original,count=1,flags=re.I)
-              if updated==original or not re.search(r"(?m)^\s*maxRegPerIp\s*:\s*5\s*(?:#.*)?$",updated,re.I): raise RuntimeError("New AuthMe cap failed validation; no files changed")
+              updated=re.sub(r"(?m)^(\s*displayOtherAccounts\s*:\s*)true(\s*(?:#.*)?)$",r"\g<1>false\g<2>",updated,count=1,flags=re.I)
+              if updated==original or not re.search(r"(?m)^\s*maxRegPerIp\s*:\s*5\s*(?:#.*)?$",updated,re.I) or not re.search(r"(?m)^\s*displayOtherAccounts\s*:\s*false\s*(?:#.*)?$",updated,re.I): raise RuntimeError("New AuthMe values failed validation; no files changed")
               stamp=datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%d-%H%M%S")
               backup=f"/var/lib/pterodactyl/backups/mcbot-lobby-authme-registration-{stamp}/AuthMe-config.yml"
               if sudo("mkdir","-p",os.path.dirname(backup)).returncode: raise RuntimeError("Could not create backup directory; no files changed")
@@ -1805,8 +1808,8 @@ jobs:
               current=sudo("docker","inspect","-f","{{.State.Status}} {{.State.StartedAt}}",cid)
               if current.returncode or current.stdout.strip()!="running "+old_started: raise RuntimeError("Lobby process state changed during the hot reload")
               verify=sudo("cat",config_path)
-              if verify.returncode or not re.search(r"(?m)^\s*maxRegPerIp\s*:\s*5\s*(?:#.*)?$",verify.stdout,re.I): raise RuntimeError("AuthMe registration cap did not remain set after reload")
-              report=["Raised AuthMe maxRegPerIp from 1 to 5 so up to five distinct registrations can share a public IP.",f"Backup: {backup}","AuthMe confirmed a successful live reload through the Lobby console.","Lobby remained running with the same process start time; no restart, maintenance mode, whitelist change, or player disconnect was issued."]
+              if verify.returncode or not re.search(r"(?m)^\s*maxRegPerIp\s*:\s*5\s*(?:#.*)?$",verify.stdout,re.I) or not re.search(r"(?m)^\s*displayOtherAccounts\s*:\s*false\s*(?:#.*)?$",verify.stdout,re.I): raise RuntimeError("AuthMe settings did not remain set after reload")
+              report=["Set AuthMe maxRegPerIp from 1 to 5 (bounded allowance) and disabled displayOtherAccounts, which labels shared last-IP matches as owned accounts.",f"Backup: {backup}","AuthMe confirmed a successful live reload through the Lobby console.","Lobby remained running with the same process start time; no restart, maintenance mode, whitelist change, or player disconnect was issued."]
               conclusion="success"
           except Exception as exc:
               report.append(f"ERROR: {type(exc).__name__}: {exc}")

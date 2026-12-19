@@ -710,7 +710,14 @@ jobs:
           volumes={"Velocity":"f32ad6e8-551b-483d-bcca-fcc3fb593036","Lobby":"df7b528b-6e27-4f9a-86be-d9fc813b7a81","Survival":"b0b4d978-4dbe-494d-be90-97913fcc3d78","OneBlock":"12962e8c-2b72-4100-85a4-eea0b44d5b70","BoxPvP":"5dd89bb1-9ce8-4be6-a3c4-30b4de7f23b3"}
           out=[]
           for name,ident in volumes.items():
-              root=f"/var/lib/pterodactyl/volumes/{ident}/plugins"
+              volume=f"/var/lib/pterodactyl/volumes/{ident}"
+              root=volume+"/plugins"
+              state=sudo("docker","inspect","-f","{{.State.Status}}",ident)
+              latest=sudo("cat",volume+"/logs/latest.log").stdout
+              starts=list(re.finditer(r"Starting minecraft server version",latest))
+              dones=list(re.finditer(r"Done \(.*For help, type",latest))
+              boot_ok=bool(starts and dones and dones[-1].start()>starts[-1].start())
+              out.append(f"{name}: container={state.stdout.strip() if state.returncode==0 else 'not found'}; Paper boot complete after latest start={boot_ok}")
               found=sudo("find",root,"-maxdepth","1","-type","f","-iname","*.jar","-printf","%f\n")
               jars=[x for x in found.stdout.splitlines() if re.search(r"(^|[-_.])tab([-. _]|$)",x,re.I)]
               out.append(f"{name}: TAB jars="+(", ".join(jars) if jars else "none found"))

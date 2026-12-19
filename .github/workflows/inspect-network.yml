@@ -28,6 +28,16 @@ on:
         required: false
         type: boolean
         default: false
+      persist_cubic:
+        description: Persist the tested CUBIC setting for new TCP connections, back up prior config, and cancel the temporary rollback
+        required: false
+        type: boolean
+        default: false
+      rollback_cubic:
+        description: Restore the prior TCP congestion-control config and BBR runtime setting from the saved backup
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   checks: write
@@ -543,6 +553,127 @@ jobs:
           summary="\n".join(report)
           payload=json.dumps({"name":"velocity-cubic-trial","head_sha":os.environ["SHA"],"status":"completed","conclusion":conclusion,"output":{"title":"Reversible TCP CUBIC Trial","summary":"```text\n"+summary+"\n```"}}).encode()
           req=urllib.request.Request(f"https://api.github.com/repos/{os.environ['REPO']}/check-runs",data=payload,headers={"Authorization":f"Bearer {os.environ['GH_TOKEN']}","Accept":"application/vnd.github+json","Content-Type":"application/json","User-Agent":"mcbot-tcp-cubic-trial"},method="POST")
+          urllib.request.urlopen(req,timeout=20).read()
+          if conclusion!="success": raise SystemExit(1)
+          PY
+
+  persist_tcp_cubic:
+    if: ${{ inputs.persist_cubic == true }}
+    runs-on: self-hosted
+    timeout-minutes: 3
+    steps:
+      - name: Persist CUBIC for Minecraft TCP with backup and a rollback workflow
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+        run: |
+          python3 - <<'PY'
+          import os, subprocess, json, urllib.request, time
+          def run(args, timeout=20, input=None):
+              return subprocess.run(args,input=input,capture_output=True,text=True,timeout=timeout)
+          report=[]; conclusion="failure"; changed=False
+          conf="/etc/sysctl.d/zzzz-mcbot-tcpcc.conf"
+          state="/var/lib/pterodactyl/backups/mcbot-tcpcc-cubic-state.json"
+          stamp=time.strftime("%Y%m%d-%H%M%S")
+          backup_dir=f"/var/lib/pterodactyl/backups/mcbot-tcpcc-cubic-{stamp}"
+          backup_conf=backup_dir+"/previous.conf"
+          try:
+              if run(["sudo","-n","test","-e",state]).returncode==0:
+                  raise RuntimeError("An active CUBIC backup state already exists; rollback it before starting another trial")
+              current=run(["sysctl","-n","net.ipv4.tcp_congestion_control"])
+              if current.returncode: raise RuntimeError("Could not read current congestion-control setting")
+              live=current.stdout.strip()
+              if live not in ("bbr","cubic"): raise RuntimeError(f"Unexpected current setting {live!r}; no changes made")
+              # This CUBIC trial was started from BBR; use that known baseline for an explicit rollback.
+              prior="bbr"
+              mkdir=run(["sudo","-n","mkdir","-p",backup_dir])
+              if mkdir.returncode: raise RuntimeError("Could not create backup directory")
+              exists=run(["sudo","-n","test","-e",conf]).returncode==0
+              if exists:
+                  cp=run(["sudo","-n","cp","-a",conf,backup_conf])
+                  if cp.returncode: raise RuntimeError("Could not back up existing sysctl drop-in")
+              metadata={"conf":conf,"config_existed":exists,"backup_conf":backup_conf if exists else "","previous_runtime":prior,"created_utc":time.strftime("%Y-%m-%dT%H:%M:%SZ",time.gmtime())}
+              saved=run(["sudo","-n","tee",state],input=json.dumps(metadata),timeout=10)
+              if saved.returncode: raise RuntimeError("Could not write rollback metadata")
+              # Stop only timers created by the previous reversible CUBIC trial.
+              timers=run(["sudo","-n","systemctl","list-units","--type=timer","--all","--no-legend","mcbot-tcpcc-rollback-*.timer"])
+              if timers.returncode: raise RuntimeError("Could not inspect existing trial rollback timers")
+              timer_units=[line.split()[0] for line in timers.stdout.splitlines() if line.split() and line.split()[0].startswith("mcbot-tcpcc-rollback-")]
+              body="net.ipv4.tcp_congestion_control=cubic\n"
+              write=run(["sudo","-n","tee",conf],input=body)
+              if write.returncode: raise RuntimeError("Could not write persistent CUBIC config")
+              changed=True
+              applied=run(["sudo","-n","sysctl","-p",conf])
+              if applied.returncode: raise RuntimeError("Could not apply persistent CUBIC setting")
+              verify=run(["sysctl","-n","net.ipv4.tcp_congestion_control"])
+              if verify.returncode or verify.stdout.strip()!="cubic": raise RuntimeError("CUBIC read-back verification failed")
+              for unit in timer_units:
+                  stopped=run(["sudo","-n","systemctl","stop",unit])
+                  if stopped.returncode: raise RuntimeError(f"Could not cancel temporary rollback timer {unit}")
+              report=["Active TCP congestion control verified: CUBIC","Persistent drop-in installed: /etc/sysctl.d/zzzz-mcbot-tcpcc.conf","Prior baseline recorded as BBR; previous config backed up if it existed",f"Backup directory: {backup_dir}","Temporary CUBIC rollback timers cancelled", "Only new TCP connections use the changed default; reconnect Minecraft to test. Existing TCP sessions are not retroactively changed.","Rollback: run this workflow with rollback_cubic=true."]
+              conclusion="success"
+          except Exception as e:
+              report.append(f"ERROR: {type(e).__name__}: {e}")
+              # Best-effort restore if any part of the persistent change was made.
+              if changed:
+                  if run(["sudo","-n","test","-e",backup_conf]).returncode==0:
+                      run(["sudo","-n","cp","-a",backup_conf,conf])
+                  else:
+                      run(["sudo","-n","rm","-f",conf])
+                  run(["sudo","-n","sysctl","-w","net.ipv4.tcp_congestion_control=bbr"])
+                  report.append("Best-effort BBR/config restore attempted")
+              run(["sudo","-n","rm","-f",state])
+          summary="\n".join(report)
+          payload=json.dumps({"name":"velocity-cubic-persist-report","head_sha":os.environ["SHA"],"status":"completed","conclusion":conclusion,"output":{"title":"Persistent CUBIC Apply Report","summary":"```text\n"+summary+"\n```"}}).encode()
+          req=urllib.request.Request(f"https://api.github.com/repos/{os.environ['REPO']}/check-runs",data=payload,headers={"Authorization":f"Bearer {os.environ['GH_TOKEN']}","Accept":"application/vnd.github+json","Content-Type":"application/json","User-Agent":"mcbot-cubic-persist"},method="POST")
+          urllib.request.urlopen(req,timeout=20).read()
+          if conclusion!="success": raise SystemExit(1)
+          PY
+
+  rollback_tcp_cubic:
+    if: ${{ inputs.rollback_cubic == true }}
+    runs-on: self-hosted
+    timeout-minutes: 3
+    steps:
+      - name: Restore the backed-up prior TCP congestion-control setting
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+        run: |
+          python3 - <<'PY'
+          import os, subprocess, json, urllib.request
+          def run(args,timeout=20): return subprocess.run(args,capture_output=True,text=True,timeout=timeout)
+          report=[]; conclusion="failure"
+          state="/var/lib/pterodactyl/backups/mcbot-tcpcc-cubic-state.json"
+          conf="/etc/sysctl.d/zzzz-mcbot-tcpcc.conf"
+          try:
+              raw=run(["sudo","-n","cat",state])
+              if raw.returncode: raise RuntimeError("No saved CUBIC state found")
+              meta=json.loads(raw.stdout)
+              if meta.get("conf")!=conf or meta.get("previous_runtime")!="bbr": raise RuntimeError("Saved state failed safety validation")
+              if meta.get("config_existed"):
+                  backup=meta.get("backup_conf","")
+                  if not backup.startswith("/var/lib/pterodactyl/backups/mcbot-tcpcc-cubic-") or not backup.endswith("/previous.conf"):
+                      raise RuntimeError("Backup path failed safety validation")
+                  restored=run(["sudo","-n","cp","-a",backup,conf])
+                  if restored.returncode: raise RuntimeError("Could not restore prior sysctl drop-in")
+              else:
+                  removed=run(["sudo","-n","rm","-f",conf])
+                  if removed.returncode: raise RuntimeError("Could not remove CUBIC sysctl drop-in")
+              applied=run(["sudo","-n","sysctl","-w","net.ipv4.tcp_congestion_control=bbr"])
+              if applied.returncode: raise RuntimeError("Could not restore BBR runtime setting")
+              verify=run(["sysctl","-n","net.ipv4.tcp_congestion_control"])
+              if verify.returncode or verify.stdout.strip()!="bbr": raise RuntimeError("BBR read-back verification failed")
+              run(["sudo","-n","rm","-f",state])
+              report=["Restored runtime TCP congestion control: BBR","Restored the previous sysctl drop-in or removed the CUBIC-only drop-in", "Backup files retained under /var/lib/pterodactyl/backups"]
+              conclusion="success"
+          except Exception as e:
+              report.append(f"ERROR: {type(e).__name__}: {e}")
+          summary="\n".join(report)
+          payload=json.dumps({"name":"velocity-cubic-rollback-report","head_sha":os.environ["SHA"],"status":"completed","conclusion":conclusion,"output":{"title":"TCP CUBIC Rollback Report","summary":"```text\n"+summary+"\n```"}}).encode()
+          req=urllib.request.Request(f"https://api.github.com/repos/{os.environ['REPO']}/check-runs",data=payload,headers={"Authorization":f"Bearer {os.environ['GH_TOKEN']}","Accept":"application/vnd.github+json","Content-Type":"application/json","User-Agent":"mcbot-cubic-rollback"},method="POST")
           urllib.request.urlopen(req,timeout=20).read()
           if conclusion!="success": raise SystemExit(1)
           PY

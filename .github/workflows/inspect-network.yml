@@ -1951,6 +1951,25 @@ jobs:
               report.append("Plugin jar names (auth/chat/maintenance/proxy-related): "+(", ".join(x for x in jar_names if re.search(r"auth|login|chat|message|maint|whitelist|velocity|protocol|via",x,re.I)) or "none found"))
               if name=="Lobby": report.append("All Lobby plugin jar file names: "+(", ".join(jar_names[:120]) if jar_names else "none found"))
               if name=="Survival": report.append("All Survival plugin jar file names: "+(", ".join(jar_names[:120]) if jar_names else "none found"))
+              chat_scan_code="""
+          import sys,zipfile,os,json
+          needles=[b"AsyncChatEvent",b"AsyncPlayerChatEvent",b"PlayerChatEvent",b"PlayerChatMessage",b"ChatDecorator",b"ClientboundPlayerChatPacket",b"sendPlayerChatMessage"]
+          hits=[]
+          for path in sys.argv[1:]:
+              try:
+                  with zipfile.ZipFile(path) as archive:
+                      for member in archive.namelist():
+                          if not member.endswith(".class"): continue
+                          try: data=archive.read(member)
+                          except Exception: continue
+                          if any(term.lower() in data.lower() for term in needles): hits.append(os.path.basename(path)+"!"+member)
+                          if len(hits)>=40: break
+              except Exception: continue
+              if len(hits)>=40: break
+          print(json.dumps(hits))
+          """
+              chat_refs=run("python3","-c",chat_scan_code,*[root+"/plugins/"+x for x in jar_names],timeout=30)
+              report.append("Plugin classes referencing chat-event/message APIs (candidate list, not proof): "+(chat_refs.stdout.strip()[:4000] if chat_refs and chat_refs.returncode==0 else "scan unavailable"))
               if name=="Lobby":
                   for rel in ("plugins/AuthMe/config.yml","plugins/BloomAuth/config.yml","server.properties"):
                       config=run("cat",root+"/"+rel)
@@ -1964,6 +1983,9 @@ jobs:
                   proxy_root="/var/lib/pterodactyl/volumes/f32ad6e8-551b-483d-bcca-fcc3fb593036"
                   velocity=run("cat",proxy_root+"/velocity.toml")
                   if velocity and velocity.returncode==0:
+                      server_section=re.search(r"(?ms)^\[servers\]\s*\n(.*?)(?=^\[|\Z)",velocity.stdout)
+                      backend_names=[x for x in re.findall(r"(?m)^\s*([A-Za-z0-9_-]+)\s*=",server_section.group(1)) if x.lower()!="try"] if server_section else []
+                      report.append("Velocity backend names (addresses withheld): "+(", ".join(backend_names) if backend_names else "not parsed"))
                       mode=re.search(r"(?m)^\s*player-info-forwarding-mode\s*=\s*['\"]([^'\"]*)",velocity.stdout)
                       secret=re.search(r"(?m)^\s*forwarding-secret\s*=\s*['\"]([^'\"]*)",velocity.stdout)
                       online_mode=re.search(r"(?m)^\s*online-mode\s*=\s*(true|false)",velocity.stdout,re.I)

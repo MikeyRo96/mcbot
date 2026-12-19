@@ -1981,6 +1981,24 @@ jobs:
                   jar_paths=[root+"/plugins/"+x for x in jar_names]
                   scan=run("python3","-c",scan_code,root+"/plugins",*jar_paths,timeout=30)
                   report.append("Plugin archive candidates with embedded account/alt/maintenance wording (paths only; no text or IPs): "+(scan.stdout.strip()[:5000] if scan and scan.returncode==0 else "scan unavailable"))
+                  command_scan_code="""
+          import sys,re,subprocess,json,os
+          found=[]
+          for path in sys.argv[1:]:
+              try: text=subprocess.run(["unzip","-p",path,"plugin.yml"],capture_output=True,text=True,timeout=4).stdout
+              except Exception: continue
+              pname=re.search(r"(?m)^name:\\s*([^\\r\\n]+)",text)
+              commands=[]; in_commands=False
+              for line in text.splitlines():
+                  if re.match(r"^commands\\s*:",line): in_commands=True; continue
+                  if in_commands and line and not line[0].isspace(): break
+                  match=re.match(r"^  ([A-Za-z0-9_-]+)\\s*:",line)
+                  if in_commands and match and re.search(r"alt|account|ip|register|maint|whitelist",match.group(1),re.I): commands.append(match.group(1))
+              if commands: found.append(os.path.basename(path)+" ("+(pname.group(1).strip() if pname else "plugin")+"): "+", ".join(commands))
+          print(json.dumps(found))
+          """
+                  command_candidates=run("python3","-c",command_scan_code,*jar_paths,timeout=30)
+                  report.append("Plugin commands resembling alt/account/IP/maintenance checks: "+(command_candidates.stdout.strip()[:3000] if command_candidates and command_candidates.returncode==0 else "command scan unavailable"))
               if name in ("Lobby","Velocity"):
                   matches=run("grep","-RIlE","--include=*.yml","--include=*.yaml","--include=*.toml","--include=*.properties","--include=*.json","maintenance|mentenan|whitelist|maxRegPerIp",root+"/plugins",root+"/velocity.toml",root+"/server.properties")
                   paths=matches.stdout.splitlines() if matches and matches.returncode==0 else []

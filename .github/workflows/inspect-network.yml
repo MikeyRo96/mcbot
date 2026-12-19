@@ -8,6 +8,11 @@ on:
         required: false
         type: boolean
         default: false
+      audit_vps_network:
+        description: Collect read-only VPS network, queue, packet-drop, and CPU-steal metrics
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   checks: write
@@ -228,4 +233,66 @@ jobs:
           req=urllib.request.Request(f"https://api.github.com/repos/{os.environ['REPO']}/check-runs",data=payload,headers={"Authorization":f"Bearer {os.environ['GH_TOKEN']}","Accept":"application/vnd.github+json","Content-Type":"application/json","User-Agent":"mcbot-authme-session-change"},method="POST")
           urllib.request.urlopen(req,timeout=20).read()
           if conclusion!="success": raise SystemExit(1)
+          PY
+
+  audit_vps_network:
+    if: ${{ inputs.audit_vps_network == true }}
+    runs-on: self-hosted
+    timeout-minutes: 3
+    steps:
+      - name: Collect read-only VPS network and scheduling metrics over 10 seconds
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+        run: |
+          python3 - <<'PY'
+          import os, subprocess, json, urllib.request, time, shutil
+          out=[]
+          def cmd(args,timeout=20):
+              try:
+                  r=subprocess.run(args,capture_output=True,text=True,timeout=timeout)
+                  return r.returncode,r.stdout.strip(),r.stderr.strip()
+              except Exception as e: return 1,"",str(e)
+          def add(title,args,timeout=20):
+              rc,stdout,stderr=cmd(args,timeout)
+              out.append(f"## {title} (rc={rc})\n{stdout[:5000]}")
+              if stderr: out.append("stderr: "+stderr[:500])
+          add("Kernel",["uname","-r"])
+          add("Virtualization",["systemd-detect-virt"])
+          add("TCP congestion settings",["sysctl","net.ipv4.tcp_congestion_control","net.ipv4.tcp_available_congestion_control","net.core.default_qdisc"])
+          add("TCP tuning currently active",["sysctl","net.ipv4.tcp_mtu_probing","net.ipv4.tcp_slow_start_after_idle","net.ipv4.tcp_notsent_lowat"])
+          add("Queue disciplines and counters",["sudo","-n","tc","-s","qdisc","show"])
+          add("Socket summary",["ss","-s"])
+          def counters():
+              result={}
+              with open("/proc/net/dev") as f:
+                  for line in f.readlines()[2:]:
+                      if ":" not in line: continue
+                      name,raw=line.split(":",1); vals=[int(x) for x in raw.split()]
+                      if len(vals)>=16: result[name.strip()]=(vals[2],vals[3],vals[10],vals[11])
+              return result
+          def softnet():
+              totals=[0,0,0]
+              with open("/proc/net/softnet_stat") as f:
+                  for line in f:
+                      vals=[int(x,16) for x in line.split()]
+                      for j in range(3): totals[j]+=vals[j]
+              return totals
+          before=counters(); soft_before=softnet(); time.sleep(10); after=counters(); soft_after=softnet()
+          delta=[]
+          for name,now in after.items():
+              old=before.get(name,(0,0,0,0)); change=[now[i]-old[i] for i in range(4)]
+              delta.append(f"{name}: rx_err={change[0]}, rx_drop={change[1]}, tx_err={change[2]}, tx_drop={change[3]}")
+          out.append("## Interface error/drop deltas over 10s\n"+"\n".join(delta))
+          out.append("## Softnet counter deltas over 10s\n"+str([soft_after[i]-soft_before[i] for i in range(3)])+" (processed, dropped, time_squeeze)")
+          if shutil.which("vmstat"):
+              add("vmstat 1 5; final sample includes CPU steal (st)",["vmstat","1","5"],timeout=10)
+          else: out.append("vmstat unavailable")
+          if shutil.which("docker"):
+              add("Container CPU/memory/network snapshot",["sudo","-n","docker","stats","--no-stream","--format","{{.Name}} CPU={{.CPUPerc}} MEM={{.MemUsage}} NET={{.NetIO}}"])
+          summary="\n\n".join(out)
+          payload=json.dumps({"name":"vps-network-read-only-audit","head_sha":os.environ["SHA"],"status":"completed","conclusion":"success","output":{"title":"VPS Network & Scheduling Baseline (Read Only)","summary":"```text\n"+summary[:50000]+"\n```"}}).encode()
+          req=urllib.request.Request(f"https://api.github.com/repos/{os.environ['REPO']}/check-runs",data=payload,headers={"Authorization":f"Bearer {os.environ['GH_TOKEN']}","Accept":"application/vnd.github+json","Content-Type":"application/json","User-Agent":"mcbot-vps-network-audit"},method="POST")
+          urllib.request.urlopen(req,timeout=20).read()
           PY

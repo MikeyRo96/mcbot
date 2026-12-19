@@ -510,12 +510,16 @@ jobs:
               return pid if pid.isdigit() and pid!="0" else ""
           def sample(pid,port,public_only=False):
               result=run(["sudo","-n","nsenter","-t",pid,"-n","ss","-Htin","state","established"],timeout=10)
-              if not result or result.returncode: return 0,[],False,set()
-              current=False; count=0; rtts=[]; retrans=False; algs=set()
+              if not result or result.returncode: return 0,[],False,set(),{}
+              current=False; count=0; rtts=[]; retrans=False; algs=set(); ports={}
               for line in result.stdout.splitlines():
                   fields=line.split()
                   if fields and fields[0]=="ESTAB":
-                      current=len(fields)>=5 and fields[3].rsplit(":",1)[-1]==str(port)
+                      current=len(fields)>=5 and fields[3].rsplit(":",1)[-1].isdigit()
+                      if current:
+                          local_port=fields[3].rsplit(":",1)[-1]
+                          ports[local_port]=ports.get(local_port,0)+1
+                          current=local_port==str(port)
                       if current and public_only:
                           peer=fields[4].rsplit(":",1)[0].strip("[]")
                           try:
@@ -528,9 +532,9 @@ jobs:
                       if fields and fields[0] in {"bbr","cubic","reno"}: algs.add(fields[0])
                       rtts.extend(float(x) for x in re.findall(r"\brtt:([0-9.]+)/",line))
                       retrans=retrans or any(int(x)>0 for x in re.findall(r"\bretrans:([0-9]+)/[0-9]+",line))
-              return count,rtts,retrans,algs
-          report=[]; proxy_values=[]; proxy_sample_medians=[]; proxy_counts=[]; proxy_retrans=0; proxy_algorithms=set(); proxy_samples=0
-          direct_values=[]; direct_medians=[]; direct_counts=[]; direct_retrans=0; direct_samples=0
+              return count,rtts,retrans,algs,ports
+          report=[]; proxy_values=[]; proxy_sample_medians=[]; proxy_counts=[]; proxy_retrans=0; proxy_algorithms=set(); proxy_samples=0; proxy_ports={}
+          direct_values=[]; direct_medians=[]; direct_counts=[]; direct_retrans=0; direct_samples=0; direct_ports={}
           try:
               text=run(["sudo","-n","cat",cfg])
               m=re.search(r'^\s*bind\s*=\s*"[^"]*:([0-9]+)"',text.stdout,re.M) if text and text.returncode==0 else None
@@ -542,25 +546,29 @@ jobs:
               backend_port=int(pm.group(1)) if pm else 25569
               backend_pid=process_pid(backend)
               for _ in range(30):
-                  n,vals,retrans,algs=sample(proxy_pid,proxy_port)
+                  n,vals,retrans,algs,ports=sample(proxy_pid,proxy_port)
                   proxy_counts.append(n); proxy_algorithms.update(algs)
+                  for p,count in ports.items(): proxy_ports[p]=max(proxy_ports.get(p,0),count)
                   if vals:
                       proxy_samples+=1; proxy_values.extend(vals); proxy_sample_medians.append(statistics.median(vals))
                   if retrans: proxy_retrans+=1
                   if backend_pid:
-                      n,vals,retrans,_=sample(backend_pid,backend_port,public_only=True)
+                      n,vals,retrans,_,ports=sample(backend_pid,backend_port,public_only=True)
                       direct_counts.append(n)
+                      for p,count in ports.items(): direct_ports[p]=max(direct_ports.get(p,0),count)
                       if vals:
                           direct_samples+=1; direct_values.extend(vals); direct_medians.append(statistics.median(vals))
                       if retrans: direct_retrans+=1
                   time.sleep(1)
               report.append(f"Samples: 30 over 30 seconds; no IP addresses or player names recorded")
               report.append(f"Velocity public listener port {proxy_port}: peak sockets={max(proxy_counts,default=0)}, samples with RTT={proxy_samples}/30, TCP algorithms={','.join(sorted(proxy_algorithms)) or 'none'}")
+              report.append("Velocity established-socket local-port histogram (max simultaneous counts, no addresses): "+(", ".join(f"{p}:{n}" for p,n in sorted(proxy_ports.items())) or "none"))
               if proxy_values:
                   report.append(f"Velocity client-facing TCP RTT ms: min={min(proxy_values):.2f}, median={statistics.median(proxy_values):.2f}, p95={pct(proxy_values,.95):.2f}, max={max(proxy_values):.2f}; retransmission samples={proxy_retrans}/30")
                   report.append(f"Velocity per-sample median RTT ms: min={min(proxy_sample_medians):.2f}, median={statistics.median(proxy_sample_medians):.2f}, p95={pct(proxy_sample_medians,.95):.2f}, max={max(proxy_sample_medians):.2f}")
               else: report.append("No client sockets matched the Velocity listener during this window")
               report.append(f"OneBlock direct-public TCP port {backend_port}: peak sockets={max(direct_counts,default=0)}, samples with RTT={direct_samples}/30 (private proxy-to-backend sockets excluded)")
+              report.append("OneBlock established-socket local-port histogram (all peers; max simultaneous counts, no addresses): "+(", ".join(f"{p}:{n}" for p,n in sorted(direct_ports.items())) or "none"))
               if direct_values:
                   report.append(f"OneBlock direct-client TCP RTT ms: min={min(direct_values):.2f}, median={statistics.median(direct_values):.2f}, p95={pct(direct_values,.95):.2f}, max={max(direct_values):.2f}; retransmission samples={direct_retrans}/30")
               elif not backend_pid: report.append("OneBlock container was not running; no backend-namespace RTT sample")

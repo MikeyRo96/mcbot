@@ -13,6 +13,11 @@ on:
         required: false
         type: boolean
         default: false
+      apply_cloudflare_dns:
+        description: Set VPS DNS to Cloudflare with backup and automatic rollback guard
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   checks: write
@@ -302,4 +307,69 @@ jobs:
           payload=json.dumps({"name":"vps-network-read-only-audit","head_sha":os.environ["SHA"],"status":"completed","conclusion":"success","output":{"title":"VPS Network & Scheduling Baseline (Read Only)","summary":"```text\n"+summary[:50000]+"\n```"}}).encode()
           req=urllib.request.Request(f"https://api.github.com/repos/{os.environ['REPO']}/check-runs",data=payload,headers={"Authorization":f"Bearer {os.environ['GH_TOKEN']}","Accept":"application/vnd.github+json","Content-Type":"application/json","User-Agent":"mcbot-vps-network-audit"},method="POST")
           urllib.request.urlopen(req,timeout=20).read()
+          PY
+
+  apply_cloudflare_dns:
+    if: ${{ inputs.apply_cloudflare_dns == true }}
+    runs-on: self-hosted
+    timeout-minutes: 4
+    steps:
+      - name: Back up and set persistent VPS resolver to Cloudflare with timed rollback
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+        run: |
+          python3 - <<'PY'
+          import os, subprocess, json, urllib.request, time
+          overlay="/etc/netplan/99-mcbot-cloudflare-dns.yaml"
+          backup_dir="/var/lib/pterodactyl/backups/vps-dns-"+time.strftime("%Y%m%d-%H%M%S")
+          unit="mcbot-cloudflare-dns-rollback-"+time.strftime("%H%M%S")
+          body="""network:\n  version: 2\n  ethernets:\n    eth0:\n      dhcp4-overrides:\n        use-dns: false\n      nameservers:\n        addresses: [1.1.1.1, 1.0.0.1]\n"""
+          report=[]; changed=False; timer=False; conclusion="failure"
+          def log(k,v): report.append(f"{k}: {v}")
+          def sudo(*args,input=None,timeout=30):
+              return subprocess.run(["sudo","-n",*args],input=input,capture_output=True,text=True,timeout=timeout)
+          try:
+              exists=sudo("test","-e",overlay)
+              if exists.returncode==0: raise RuntimeError("Refusing to overwrite existing Netplan override")
+              mk=sudo("mkdir","-p",backup_dir)
+              if mk.returncode: raise RuntimeError("Could not create backup directory")
+              cp=sudo("cp","-a","/etc/netplan/50-cloud-init.yaml",backup_dir+"/50-cloud-init.yaml")
+              if cp.returncode: raise RuntimeError("Could not back up current Netplan file")
+              write=sudo("tee",overlay,input=body)
+              if write.returncode: raise RuntimeError("Could not write DNS override")
+              changed=True
+              generated=sudo("netplan","generate",timeout=60)
+              if generated.returncode: raise RuntimeError("Netplan validation failed: "+generated.stderr[:500])
+              guard=sudo("systemd-run",f"--unit={unit}","--on-active=120s","/bin/bash","-c",f"rm -f {overlay} && netplan apply",timeout=30)
+              if guard.returncode: raise RuntimeError("Could not schedule automatic rollback; DNS was not applied")
+              timer=True
+              applied=sudo("netplan","apply",timeout=60)
+              if applied.returncode: raise RuntimeError("netplan apply failed: "+applied.stderr[:500])
+              active=sudo("resolvectl","dns","eth0")
+              active_text=active.stdout.strip()
+              log("Active eth0 resolver",active_text)
+              ok=active.returncode==0 and "1.1.1.1" in active_text and "1.0.0.1" in active_text
+              if not ok: raise RuntimeError("Cloudflare resolver addresses were not active; rolling back")
+              log("Backup directory",backup_dir)
+              canceled=sudo("systemctl","stop",unit+".timer")
+              if canceled.returncode: raise RuntimeError("Could not cancel rollback guard; automatic rollback remains scheduled")
+              timer=False
+              conclusion="success"
+              log("Persistent resolver config",overlay)
+              log("DNS addresses active", "1.1.1.1, 1.0.0.1")
+              log("DNS effect", "VPS name lookups only; does not change player-to-server RTT")
+          except Exception as exc:
+              log("ERROR",f"{type(exc).__name__}: {exc}")
+              if changed:
+                  sudo("rm","-f",overlay)
+                  restored=sudo("netplan","apply",timeout=60)
+                  log("Rollback netplan apply rc",restored.returncode)
+              if timer: sudo("systemctl","stop",unit+".timer")
+          summary="\n".join(report)
+          payload=json.dumps({"name":"vps-cloudflare-dns-change","head_sha":os.environ["SHA"],"status":"completed","conclusion":conclusion,"output":{"title":"VPS DNS Resolver Change","summary":"```text\n"+summary+"\n```"}}).encode()
+          req=urllib.request.Request(f"https://api.github.com/repos/{os.environ['REPO']}/check-runs",data=payload,headers={"Authorization":f"Bearer {os.environ['GH_TOKEN']}","Accept":"application/vnd.github+json","Content-Type":"application/json","User-Agent":"mcbot-vps-dns-change"},method="POST")
+          urllib.request.urlopen(req,timeout=20).read()
+          if conclusion!="success": raise SystemExit(1)
           PY

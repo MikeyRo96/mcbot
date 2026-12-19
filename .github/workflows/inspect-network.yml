@@ -1482,7 +1482,9 @@ jobs:
                       verification[name]={"log_marker_seen":log_marker_seen,"thread_detail":thread_detail}
                   report=["Disabled Spark automatic background profiler on: "+", ".join(targets)+".","Verified the targeted backend completed startup, every Spark config path has backgroundProfiler=false, and no spark-async-sam thread name is present in the Java process thread list.","Survival and OneBlock were intentionally left unchanged after their previous restarts exceeded the startup verification window; this avoids another unverified restart.","A startup-log marker is reported as diagnostic only: the latest.log tail can contain stale startup lines and is not used alone to determine sampler state.","On-demand Spark commands/profile capability remain installed; no plugin was added or removed.",f"Backups and rollback state: {backup_dir}","Rollback: run Inspect Velocity Network with rollback_spark_background_profiler=true."]
                   for name,result in verification.items(): report.append(f"{name}: startup-log marker seen={result['log_marker_seen']}; {result['thread_detail']}")
-                  for name,item in manifest["targets"].items(): report.append(f"{name}: prior backgroundProfiler={item['previous_backgroundProfiler']}; now false")
+                  for name,item in manifest["targets"].items():
+                      prior=", ".join(f"{config['surface']}={config.get('previous_backgroundProfiler','<default true>')}" for config in item["configs"])
+                      report.append(f"{name}: prior backgroundProfiler values: {prior}; now false")
                   conclusion="success"
               else:
                   raw=sudo("cat",state)

@@ -23,6 +23,11 @@ on:
         required: false
         type: boolean
         default: false
+      deep_runtime_audit:
+        description: Read-only deep audit of Minecraft container CPU, memory, Java, and performance settings
+        required: false
+        type: boolean
+        default: false
       trial_cubic:
         description: Temporarily switch new VPS TCP connections from BBR to CUBIC for 20 minutes, with automatic rollback
         required: false
@@ -1139,4 +1144,117 @@ jobs:
           req=urllib.request.Request(f"https://api.github.com/repos/{os.environ['REPO']}/check-runs",data=payload,headers={"Authorization":f"Bearer {os.environ['GH_TOKEN']}","Accept":"application/vnd.github+json","Content-Type":"application/json","User-Agent":"mcbot-tcp-mtu-probe-rollback"},method="POST")
           urllib.request.urlopen(req,timeout=20).read()
           if conclusion!="success": raise SystemExit(1)
+          PY
+
+  deep_runtime_audit:
+    if: ${{ inputs.deep_runtime_audit == true }}
+    runs-on: self-hosted
+    timeout-minutes: 5
+    steps:
+      - name: Inspect host scheduling and Minecraft runtime without changing services
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+        run: |
+          python3 - <<'PY'
+          import os, subprocess, json, urllib.request, re, time
+
+          servers = {
+              "Velocity": "f32ad6e8-551b-483d-bcca-fcc3fb593036",
+              "Lobby": "df7b528b-6e27-4f9a-86be-d9fc813b7a81",
+              "Survival": "b0b4d978-4dbe-494d-be90-97913fcc3d78",
+              "OneBlock": "12962e8c-2b72-4100-85a4-eea0b44d5b70",
+              "BoxPvP": "5dd89bb1-9ce8-4be6-a3c4-30b4de7f23b3",
+          }
+          base = "/var/lib/pterodactyl/volumes/"
+          report = []
+
+          def run(args, timeout=20):
+              try:
+                  return subprocess.run(args, capture_output=True, text=True, timeout=timeout)
+              except Exception as exc:
+                  return None
+
+          def add_cmd(title, args, timeout=20):
+              r = run(args, timeout)
+              report.append(f"## {title}\n" + (r.stdout.strip()[:6000] if r else "command unavailable"))
+
+          add_cmd("Kernel / architecture", ["uname", "-a"])
+          add_cmd("CPU topology", ["lscpu"])
+          add_cmd("Uptime / load", ["uptime"])
+          add_cmd("Memory and swap", ["free", "-h"])
+          add_cmd("Current CPU scheduling / steal samples", ["vmstat", "1", "6"], timeout=15)
+          add_cmd("CPU frequency governors (if exposed to this VM)", ["bash", "-lc", "for f in /sys/devices/system/cpu/cpu*/cpufreq/scaling_governor; do [ -r \"$f\" ] && printf '%s=' \"$f\" && cat \"$f\"; done; true"])
+          add_cmd("Network interface driver and offload state", ["bash", "-lc", "ethtool -i eth0 2>&1; ethtool -k eth0 2>&1 | grep -E '^(generic-receive-offload|generic-segmentation-offload|tcp-segmentation-offload|rx-checksumming|tx-checksumming):' || true"])
+          add_cmd("Block device and scheduler", ["bash", "-lc", "lsblk -o NAME,TYPE,SIZE,ROTA,SCHED,MOUNTPOINTS 2>&1"])
+          add_cmd("Recent kernel warnings (last 80; filtered)", ["bash", "-lc", "sudo -n dmesg --level=err,warn 2>/dev/null | tail -80 | grep -Ei 'net|virtio|oom|memory|blk|nvme|stall|hung|reset|error|fail' | tail -40 || true"])
+          add_cmd("Docker instantaneous resource snapshot", ["sudo", "-n", "docker", "stats", "--no-stream", "--format", "{{.Name}} CPU={{.CPUPerc}} MEM={{.MemUsage}} PIDS={{.PIDs}} NET={{.NetIO}} BLOCK={{.BlockIO}}"])
+
+          for name, cid in servers.items():
+              report.append(f"\n# {name} ({cid})")
+              state = run(["sudo", "-n", "docker", "inspect", "-f", "{{.State.Status}} restarts={{.RestartCount}} pid={{.State.Pid}} started={{.State.StartedAt}}", cid])
+              report.append("Container: " + (state.stdout.strip() if state and state.returncode == 0 else "not found / inspect failed"))
+              limits = run(["sudo", "-n", "docker", "inspect", "-f", "cpu_quota={{.HostConfig.CpuQuota}} cpu_period={{.HostConfig.CpuPeriod}} cpuset={{.HostConfig.CpusetCpus}} memory_limit={{.HostConfig.Memory}} memory_swap={{.HostConfig.MemorySwap}}", cid])
+              report.append("Configured cgroup limits: " + (limits.stdout.strip() if limits and limits.returncode == 0 else "unavailable"))
+              top = run(["sudo", "-n", "docker", "top", cid, "-eo", "pid,comm,pcpu,pmem,nlwp,etime"])
+              if top and top.returncode == 0:
+                  rows = top.stdout.splitlines()
+                  java_rows = [row for row in rows if re.search(r"java", row, re.I)]
+                  report.append("Java process metadata only (no command-line args):\n" + ("\n".join(java_rows[:8]) if java_rows else "No Java process listed"))
+                  for row in java_rows[:2]:
+                      fields = row.split()
+                      if fields and fields[0].isdigit():
+                          status = run(["sudo", "-n", "bash", "-lc", f"grep -E '^(Name|State|Threads|VmRSS|VmSwap|voluntary_ctxt_switches|nonvoluntary_ctxt_switches):' /proc/{fields[0]}/status; cat /proc/{fields[0]}/schedstat 2>/dev/null"])
+                          if status and status.returncode == 0:
+                              report.append("Java host /proc selected counters:\n" + status.stdout.strip()[:2500])
+              else:
+                  report.append("Process list: " + (top.stderr.strip()[:500] if top else "unavailable"))
+              java = run(["sudo", "-n", "docker", "exec", cid, "java", "-version"], timeout=20)
+              if java:
+                  report.append("Java runtime: " + (java.stderr.strip() or java.stdout.strip())[:1000])
+              else:
+                  report.append("Java runtime: unavailable")
+
+              volume = base + cid
+              props_path = volume + "/server.properties"
+              props = run(["sudo", "-n", "cat", props_path])
+              safe_keys = {"view-distance", "simulation-distance", "network-compression-threshold", "sync-chunk-writes", "max-tick-time", "max-players", "server-port", "entity-broadcast-range-percentage"}
+              selected = []
+              if props and props.returncode == 0:
+                  for line in props.stdout.splitlines():
+                      if "=" in line and line.split("=", 1)[0].strip() in safe_keys:
+                          selected.append(line.strip())
+              report.append("server.properties performance keys:\n" + ("\n".join(selected) if selected else "not present / not a Paper backend"))
+
+              latest = run(["sudo", "-n", "tail", "-n", "500", volume + "/logs/latest.log"])
+              if latest and latest.returncode == 0:
+                  markers = [line for line in latest.stdout.splitlines() if re.search(r"Starting minecraft server version|This server is running|Done \(.*For help, type|Can't keep up", line, re.I)]
+                  report.append("Recent boot/performance markers (player names/IPs excluded):\n" + ("\n".join(markers[-15:])[-4000:] if markers else "none found"))
+
+              paper_path = volume + "/config/paper-global.yml"
+              paper = run(["sudo", "-n", "cat", paper_path])
+              if paper and paper.returncode == 0:
+                  keys = re.compile(r"(use-native-transport|max-auto-save-chunks-per-tick|delay-chunk-unloads-by|per-player-mob-spawns|max-entity-collisions|compression|chunk-send-limits|target-player-chunk-send-rate|player-max-concurrent-chunk-generates|player-max-concurrent-chunk-loads)", re.I)
+                  safe = []
+                  for line in paper.stdout.splitlines():
+                      if keys.search(line) and not re.search(r"secret|token|password|forwarding", line, re.I):
+                          safe.append(line.strip()[:240])
+                  report.append("Selected Paper global performance settings (matching keys only):\n" + ("\n".join(safe[:80]) if safe else "no matching keys"))
+
+          summary = "\n\n".join(report)
+          payload = json.dumps({
+              "name": "deep-minecraft-runtime-audit",
+              "head_sha": os.environ["SHA"],
+              "status": "completed",
+              "conclusion": "success",
+              "output": {"title": "Deep Minecraft / VPS Runtime Audit (Read Only)", "summary": "```text\n" + summary[:60000] + "\n```"}
+          }).encode()
+          req = urllib.request.Request(
+              f"https://api.github.com/repos/{os.environ['REPO']}/check-runs",
+              data=payload,
+              headers={"Authorization": f"Bearer {os.environ['GH_TOKEN']}", "Accept": "application/vnd.github+json", "Content-Type": "application/json", "User-Agent": "mcbot-deep-runtime-audit"},
+              method="POST"
+          )
+          urllib.request.urlopen(req, timeout=20).read()
           PY

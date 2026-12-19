@@ -2670,7 +2670,7 @@ jobs:
           cid = "b0b4d978-4dbe-494d-be90-97913fcc3d78"
           root = f"/var/lib/pterodactyl/volumes/{cid}"
           config = root + "/plugins/LuckPerms/config.yml"
-          player = "Tonela"
+          player = "ToNeLaaaa"
           permission = "essentials.hat"
           report = []
           conclusion = "failure"
@@ -2719,10 +2719,14 @@ jobs:
                   command += " server=survival"
               response = send_command(command)
               check = send_command(f"lp user {player} permission check {permission}" + (" server=survival" if not local_storage else ""))
+              equip = send_command(f"execute as {player} unless data entity @s Inventory[{{Slot:103b}}] run item replace entity @s armor.head with minecraft:end_rod")
+              head_check = send_command(f"data get entity {player} Inventory[{{Slot:103b}}]")
               current = sudo("docker", "inspect", "-f", "{{.State.Status}} {{.State.StartedAt}}", cid)
               same_process = bool(current and current.returncode == 0 and current.stdout.strip() == "running " + old_started)
               response_text = (response + "\n" + check).lower()
               verified_by_console = permission.lower() in response_text and bool(re.search(r"\b(true|has permission|permission is set|successfully)\b", response_text))
+              head_text = (equip + "\n" + head_check).lower()
+              verified_end_rod = "minecraft:end_rod" in head_text or "minecraft:end_rod" in head_text.replace(" ", "")
               verified_by_json = False
               if storage == "json":
                   listing = sudo("find", root + "/plugins/LuckPerms", "-type", "f", "-path", "*/users/*.json", "-print")
@@ -2745,11 +2749,12 @@ jobs:
                                   if local_storage or contexts.get("server") == "survival": verified_by_json = True
               if not same_process:
                   raise RuntimeError("Starea procesului Survival s-a schimbat; verificarea a fost oprită")
-              report.append(f"Permisiune cerută: {permission}=true pentru {player}, numai pe Survival.")
+              report.append(f"Țintă: {player}; numai pe Survival. Permisiune cerută: {permission}=true.")
               report.append(f"LuckPerms storage={storage}; server-context={server_name}.")
-              report.append("Verificare persistentă: " + ("confirmată" if verified_by_json else "verificare console: " + ("confirmată" if verified_by_console else "fără răspuns confirmabil")))
+              report.append("Verificare permisiune: " + ("confirmată" if verified_by_json or verified_by_console else "fără răspuns confirmabil"))
+              report.append("Verificare End Rod în slotul capului: " + ("confirmată" if verified_end_rod else "neconfirmată; slot ocupat, jucător offline sau consola nu a răspuns"))
               report.append("Survival a rămas pornit cu același proces; fără restart/deconectări. Alte servere nu au fost modificate.")
-              conclusion = "success" if verified_by_json or verified_by_console else "failure"
+              conclusion = "success" if (verified_by_json or verified_by_console) and verified_end_rod else "failure"
           except Exception as exc:
               report.append(f"ERROR: {type(exc).__name__}: {exc}")
           summary = "\n".join(report)

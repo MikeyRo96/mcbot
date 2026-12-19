@@ -63,6 +63,16 @@ on:
         required: false
         type: boolean
         default: false
+      apply_tcp_mtu_probe:
+        description: Enable Linux TCP black-hole MTU probing with backup; only activates after suspected PMTU failure
+        required: false
+        type: boolean
+        default: false
+      rollback_tcp_mtu_probe:
+        description: Restore the previous TCP MTU probing setting and sysctl config from backup
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   checks: write
@@ -1021,6 +1031,112 @@ jobs:
           summary="\n".join(report)
           payload=json.dumps({"name":"tcp-notsent-lowat-rollback-report","head_sha":os.environ["SHA"],"status":"completed","conclusion":conclusion,"output":{"title":"TCP Unsent Queue Limit Rollback Report","summary":"```text\n"+summary+"\n```"}}).encode()
           req=urllib.request.Request(f"https://api.github.com/repos/{os.environ['REPO']}/check-runs",data=payload,headers={"Authorization":f"Bearer {os.environ['GH_TOKEN']}","Accept":"application/vnd.github+json","Content-Type":"application/json","User-Agent":"mcbot-tcp-lowat-rollback"},method="POST")
+          urllib.request.urlopen(req,timeout=20).read()
+          if conclusion!="success": raise SystemExit(1)
+          PY
+
+  apply_tcp_mtu_probe:
+    if: ${{ inputs.apply_tcp_mtu_probe == true }}
+    runs-on: self-hosted
+    timeout-minutes: 3
+    steps:
+      - name: Back up and enable TCP PMTU black-hole detection without restart
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+        run: |
+          python3 - <<'PY'
+          import os,subprocess,json,urllib.request,time
+          def sudo(*args,timeout=20,input=None): return subprocess.run(["sudo","-n",*args],input=input,capture_output=True,text=True,timeout=timeout)
+          conf="/etc/sysctl.d/zzzz-mcbot-tcp-mtu-probe.conf"
+          state="/var/lib/pterodactyl/backups/mcbot-tcp-mtu-probe-state.json"
+          stamp=time.strftime("%Y%m%d-%H%M%S")
+          backup_dir=f"/var/lib/pterodactyl/backups/mcbot-tcp-mtu-probe-{stamp}"
+          backup_conf=backup_dir+"/previous.conf"
+          report=[]; conclusion="failure"; changed=False
+          try:
+              if sudo("test","-e",state).returncode==0: raise RuntimeError("An active MTU-probe backup exists; roll it back before reapplying")
+              current=subprocess.run(["sysctl","-n","net.ipv4.tcp_mtu_probing"],capture_output=True,text=True,timeout=10)
+              if current.returncode or current.stdout.strip() not in ("0","1","2"): raise RuntimeError("Could not read a valid tcp_mtu_probing value")
+              previous=int(current.stdout.strip())
+              mkdir=sudo("mkdir","-p",backup_dir)
+              if mkdir.returncode: raise RuntimeError("Could not create backup directory")
+              existed=sudo("test","-e",conf).returncode==0
+              if existed:
+                  cp=sudo("cp","-a",conf,backup_conf)
+                  if cp.returncode: raise RuntimeError("Could not back up existing MTU-probe config")
+              metadata={"conf":conf,"config_existed":existed,"backup_conf":backup_conf if existed else "","previous_runtime":previous,"created_utc":time.strftime("%Y-%m-%dT%H:%M:%SZ",time.gmtime())}
+              saved=sudo("tee",state,input=json.dumps(metadata),timeout=10)
+              if saved.returncode: raise RuntimeError("Could not write rollback metadata")
+              write=sudo("tee",conf,input="net.ipv4.tcp_mtu_probing=1\n")
+              if write.returncode: raise RuntimeError("Could not write persistent MTU-probe drop-in")
+              changed=True
+              applied=sudo("sysctl","-p",conf)
+              if applied.returncode: raise RuntimeError("Could not apply tcp_mtu_probing")
+              verify=subprocess.run(["sysctl","-n","net.ipv4.tcp_mtu_probing"],capture_output=True,text=True,timeout=10)
+              if verify.returncode or verify.stdout.strip()!="1": raise RuntimeError("MTU-probe read-back verification failed")
+              report=[f"Previous tcp_mtu_probing: {previous}", "Applied tcp_mtu_probing: 1 (TCP PLPMTUD enabled only after black-hole suspicion; not forced to minimum MTU)", "No service restart performed; normal paths should remain unchanged", f"Backup directory: {backup_dir}", "Linux kernel documentation: mode 1 enables probing when an ICMP black hole is detected; this is a fallback, not a ping reducer on healthy paths.", "Rollback: run this workflow with rollback_tcp_mtu_probe=true."]
+              conclusion="success"
+          except Exception as e:
+              report.append(f"ERROR: {type(e).__name__}: {e}")
+              if changed:
+                  if sudo("test","-e",backup_conf).returncode==0: sudo("cp","-a",backup_conf,conf)
+                  else: sudo("rm","-f",conf)
+                  sudo("sysctl","-w",f"net.ipv4.tcp_mtu_probing={previous}")
+                  report.append("Best-effort prior config/runtime restore attempted")
+              sudo("rm","-f",state)
+          summary="\n".join(report)
+          payload=json.dumps({"name":"tcp-mtu-probe-apply-report","head_sha":os.environ["SHA"],"status":"completed","conclusion":conclusion,"output":{"title":"TCP PMTU Black-Hole Detection Apply Report","summary":"```text\n"+summary+"\n```"}}).encode()
+          req=urllib.request.Request(f"https://api.github.com/repos/{os.environ['REPO']}/check-runs",data=payload,headers={"Authorization":f"Bearer {os.environ['GH_TOKEN']}","Accept":"application/vnd.github+json","Content-Type":"application/json","User-Agent":"mcbot-tcp-mtu-probe-apply"},method="POST")
+          urllib.request.urlopen(req,timeout=20).read()
+          if conclusion!="success": raise SystemExit(1)
+          PY
+
+  rollback_tcp_mtu_probe:
+    if: ${{ inputs.rollback_tcp_mtu_probe == true }}
+    runs-on: self-hosted
+    timeout-minutes: 3
+    steps:
+      - name: Restore previous TCP MTU probing setting and config
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+        run: |
+          python3 - <<'PY'
+          import os,subprocess,json,urllib.request
+          def sudo(*args,timeout=20): return subprocess.run(["sudo","-n",*args],capture_output=True,text=True,timeout=timeout)
+          state="/var/lib/pterodactyl/backups/mcbot-tcp-mtu-probe-state.json"
+          conf="/etc/sysctl.d/zzzz-mcbot-tcp-mtu-probe.conf"
+          report=[]; conclusion="failure"
+          try:
+              raw=sudo("cat",state)
+              if raw.returncode: raise RuntimeError("No TCP MTU-probe backup state found")
+              meta=json.loads(raw.stdout)
+              if meta.get("conf")!=conf or meta.get("previous_runtime") not in (0,1,2): raise RuntimeError("Saved state failed safety validation")
+              if meta.get("config_existed"):
+                  backup=meta.get("backup_conf","")
+                  if not backup.startswith("/var/lib/pterodactyl/backups/mcbot-tcp-mtu-probe-") or not backup.endswith("/previous.conf"): raise RuntimeError("Backup path failed safety validation")
+                  restored=sudo("cp","-a",backup,conf)
+                  if restored.returncode: raise RuntimeError("Could not restore previous sysctl config")
+              else:
+                  removed=sudo("rm","-f",conf)
+                  if removed.returncode: raise RuntimeError("Could not remove MTU-probe drop-in")
+              prior=meta["previous_runtime"]
+              applied=sudo("sysctl","-w",f"net.ipv4.tcp_mtu_probing={prior}")
+              if applied.returncode: raise RuntimeError("Could not restore previous runtime value")
+              verify=subprocess.run(["sysctl","-n","net.ipv4.tcp_mtu_probing"],capture_output=True,text=True,timeout=10)
+              if verify.returncode or verify.stdout.strip()!=str(prior): raise RuntimeError("Restored MTU-probe value failed read-back")
+              removed=sudo("rm","-f",state)
+              if removed.returncode: raise RuntimeError("Restored sysctl but could not clear rollback state")
+              report=[f"Restored tcp_mtu_probing: {prior}", "Restored/removed the managed drop-in; backup retained"]
+              conclusion="success"
+          except Exception as e:
+              report.append(f"ERROR: {type(e).__name__}: {e}")
+          summary="\n".join(report)
+          payload=json.dumps({"name":"tcp-mtu-probe-rollback-report","head_sha":os.environ["SHA"],"status":"completed","conclusion":conclusion,"output":{"title":"TCP PMTU Probe Rollback Report","summary":"```text\n"+summary+"\n```"}}).encode()
+          req=urllib.request.Request(f"https://api.github.com/repos/{os.environ['REPO']}/check-runs",data=payload,headers={"Authorization":f"Bearer {os.environ['GH_TOKEN']}","Accept":"application/vnd.github+json","Content-Type":"application/json","User-Agent":"mcbot-tcp-mtu-probe-rollback"},method="POST")
           urllib.request.urlopen(req,timeout=20).read()
           if conclusion!="success": raise SystemExit(1)
           PY

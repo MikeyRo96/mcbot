@@ -2008,6 +2008,25 @@ jobs:
                   matches=run("grep","-RIlE","--include=*.yml","--include=*.yaml","--include=*.toml","--include=*.properties","--include=*.json","maintenance|mentenan|whitelist|maxRegPerIp",root+"/plugins",root+"/velocity.toml",root+"/server.properties")
                   paths=matches.stdout.splitlines() if matches and matches.returncode==0 else []
                   report.append("Config file paths containing maintenance/whitelist/registration keywords (values omitted): "+(", ".join(os.path.relpath(x,root) for x in paths[:40]) if paths else "none found"))
+                  phrase_scan_code="""
+          import sys,zipfile,os,json
+          needles=[b"serverul este",b"mentenan", "mentenanță".encode("utf-8"),b"unable to connect to lobby",b"HorriblePlayerLoginEventHack"]
+          hits=[]
+          for path in sys.argv[1:]:
+              try:
+                  with zipfile.ZipFile(path) as archive:
+                      for member in archive.namelist():
+                          if not member.endswith((".class",".yml",".yaml",".properties",".json",".toml",".lang")): continue
+                          try: data=archive.read(member).lower()
+                          except Exception: continue
+                          if any(term.lower() in data for term in needles): hits.append(os.path.basename(path)+"!"+member)
+                          if len(hits)>=80: break
+              except Exception: continue
+              if len(hits)>=80: break
+          print(json.dumps(hits))
+          """
+                  phrase_hits=run("python3","-c",phrase_scan_code,*[root+"/plugins/"+x for x in jar_names],timeout=30)
+                  report.append("Exact Lobby-maintenance wording/logger candidates in plugin archives (paths only): "+(phrase_hits.stdout.strip()[:5000] if phrase_hits and phrase_hits.returncode==0 else "archive scan unavailable"))
               log=run("tail","-n","2500",root+"/logs/latest.log")
               if log and log.returncode==0:
                   log_lines=log.stdout.splitlines()

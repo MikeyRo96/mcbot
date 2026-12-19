@@ -519,14 +519,14 @@ jobs:
                       counts[key]=counts.get(key,0)+1
               return counts,""
           def sample(pid,port,public_only=False):
-              result=run(["sudo","-n","nsenter","-t",pid,"-n","ss","-Htin","state","established"],timeout=10)
+              result=run(["sudo","-n","nsenter","-t",pid,"-n","ss","-Htin"],timeout=10)
               if not result: return 0,[],False,set(),{},"command execution error"
               if result.returncode: return 0,[],False,set(),{},f"ss command exit={result.returncode}"
               current=False; count=0; rtts=[]; retrans=False; algs=set(); ports={}
               for line in result.stdout.splitlines():
                   fields=line.split()
-                  if fields and fields[0]=="ESTAB":
-                      current=len(fields)>=5 and fields[3].rsplit(":",1)[-1].isdigit()
+                  if fields and fields[0] in {"ESTAB","SYN-SENT","SYN-RECV","FIN-WAIT-1","FIN-WAIT-2","TIME-WAIT","CLOSE-WAIT","CLOSE","CLOSING","LAST-ACK","LISTEN"}:
+                      current=fields[0]=="ESTAB" and len(fields)>=5 and fields[3].rsplit(":",1)[-1].isdigit()
                       if current:
                           local_port=fields[3].rsplit(":",1)[-1]
                           ports[local_port]=ports.get(local_port,0)+1

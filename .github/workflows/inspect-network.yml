@@ -1385,7 +1385,7 @@ jobs:
           import os,subprocess,json,urllib.request,time,re
           targets={"Lobby":"df7b528b-6e27-4f9a-86be-d9fc813b7a81","Survival":"b0b4d978-4dbe-494d-be90-97913fcc3d78","OneBlock":"12962e8c-2b72-4100-85a4-eea0b44d5b70"}
           state="/var/lib/pterodactyl/backups/mcbot-spark-background-profiler-state.json"
-          report=[]; conclusion="failure"; touched=[]; restarted=[]
+          report=[]; conclusion="failure"; touched=[]; restarted=[]; state_created=False
           def sudo(*args,input=None,timeout=30):
               return subprocess.run(["sudo","-n",*args],input=input,capture_output=True,text=True,timeout=timeout)
           def verify_boot(cid):
@@ -1410,33 +1410,38 @@ jobs:
                   backup_dir=f"/var/lib/pterodactyl/backups/mcbot-spark-background-profiler-{stamp}"
                   if sudo("mkdir","-p",backup_dir).returncode: raise RuntimeError("Could not create backup directory")
                   manifest={"backup_dir":backup_dir,"targets":{}}
-                  # Preflight all servers and preserve each original JSON before editing any.
+                  # Spark may be provided by Paper or as a standalone plugin. Back up both documented config locations.
                   for name,cid in targets.items():
-                      conf=f"/var/lib/pterodactyl/volumes/{cid}/config/spark/config.json"
                       st=sudo("docker","inspect","-f","{{.State.Status}}",cid)
                       if st.returncode or st.stdout.strip()!="running": raise RuntimeError(f"{name} is not running; no settings changed")
-                      existed=sudo("test","-e",conf).returncode==0
-                      raw=sudo("cat",conf) if existed else None
-                      if existed and (not raw or raw.returncode): raise RuntimeError(f"Could not read Paper Spark config on {name}")
-                      cfg=json.loads(raw.stdout) if existed else {}
-                      if not isinstance(cfg,dict): raise RuntimeError(f"Spark config on {name} is not a JSON object")
-                      bpath=f"{backup_dir}/{name.lower()}-config.json" if existed else ""
-                      if existed and sudo("cp","-a",conf,bpath).returncode: raise RuntimeError(f"Could not back up {name} Spark config")
-                      manifest["targets"][name]={"container":cid,"config":conf,"config_existed":existed,"backup":bpath}
+                      configs=[]
+                      for surface,relative in (("plugin","plugins/spark/config.json"),("paper","config/spark/config.json")):
+                          conf=f"/var/lib/pterodactyl/volumes/{cid}/{relative}"
+                          if sudo("test","-e",conf).returncode!=0: continue
+                          raw=sudo("cat",conf)
+                          if raw.returncode: raise RuntimeError(f"Could not read Spark {surface} config on {name}")
+                          cfg=json.loads(raw.stdout)
+                          if not isinstance(cfg,dict): raise RuntimeError(f"Spark {surface} config on {name} is not a JSON object")
+                          bpath=f"{backup_dir}/{name.lower()}-{surface}-config.json"
+                          if sudo("cp","-a",conf,bpath).returncode: raise RuntimeError(f"Could not back up {name} Spark {surface} config")
+                          configs.append({"config":conf,"surface":surface,"config_existed":True,"backup":bpath})
+                      if not configs: raise RuntimeError(f"No Spark config found on {name}; no settings changed")
+                      manifest["targets"][name]={"container":cid,"configs":configs}
                   if sudo("tee",state,input=json.dumps(manifest),timeout=10).returncode: raise RuntimeError("Could not save rollback state")
+                  state_created=True
                   for name,item in manifest["targets"].items():
-                      raw=sudo("cat",item["config"])
-                      cfg=json.loads(raw.stdout) if item["config_existed"] else {}
-                      previous=cfg.get("backgroundProfiler","<default true>")
-                      cfg["backgroundProfiler"]=False
-                      parent=os.path.dirname(item["config"])
-                      if sudo("mkdir","-p",parent).returncode: raise RuntimeError(f"Could not create Paper Spark config directory for {name}")
-                      written=sudo("tee",item["config"],input=json.dumps(cfg,indent=2,sort_keys=True)+"\n",timeout=15)
-                      if written.returncode: raise RuntimeError(f"Could not update {name} Spark config")
-                      touched.append(name)
-                      check=json.loads(sudo("cat",item["config"]).stdout)
-                      if check.get("backgroundProfiler") is not False: raise RuntimeError(f"Read-back failed for {name}")
-                      item["previous_backgroundProfiler"]=previous
+                      for config in item["configs"]:
+                          raw=sudo("cat",config["config"])
+                          if raw.returncode: raise RuntimeError(f"Could not reread {name} {config['surface']} Spark config")
+                          cfg=json.loads(raw.stdout)
+                          previous=cfg.get("backgroundProfiler","<default true>")
+                          cfg["backgroundProfiler"]=False
+                          touched.append((name,config))
+                          written=sudo("tee",config["config"],input=json.dumps(cfg,indent=2,sort_keys=True)+"\n",timeout=15)
+                          if written.returncode: raise RuntimeError(f"Could not update {name} {config['surface']} Spark config")
+                          check=json.loads(sudo("cat",config["config"]).stdout)
+                          if check.get("backgroundProfiler") is not False: raise RuntimeError(f"Read-back failed for {name} {config['surface']} config")
+                          config["previous_backgroundProfiler"]=previous
                   # Persist pre-change values in state for auditable rollback reporting.
                   if sudo("tee",state,input=json.dumps(manifest),timeout=10).returncode: raise RuntimeError("Could not update rollback manifest")
                   for name,item in manifest["targets"].items():
@@ -1444,9 +1449,14 @@ jobs:
                       if r.returncode: raise RuntimeError(f"Restart failed for {name}")
                       restarted.append(name)
                       boot_ok,sampler_absent=verify_boot(item["container"])
-                      current=json.loads(sudo("cat",item["config"]).stdout)
-                      if not boot_ok or current.get("backgroundProfiler") is not False or not sampler_absent:
-                          raise RuntimeError(f"{name} verification failed: boot={boot_ok}, background sampler absent={sampler_absent}")
+                      current_configs=[]
+                      for config in item["configs"]:
+                          check=sudo("cat",config["config"])
+                          if check.returncode: raise RuntimeError(f"Could not verify {name} {config['surface']} Spark config")
+                          current_configs.append(json.loads(check.stdout))
+                      config_ok=all(c.get("backgroundProfiler") is False for c in current_configs)
+                      if not boot_ok or not config_ok or not sampler_absent:
+                          raise RuntimeError(f"{name} verification failed: boot={boot_ok}, configs_disabled={config_ok}, background sampler absent={sampler_absent}")
                   report=["Disabled Spark automatic background profiler on Lobby, Survival and OneBlock.","Verified each backend completed startup and did not log 'Starting background profiler'.","On-demand Spark commands/profile capability remain installed; no plugin was added or removed.",f"Backups and rollback state: {backup_dir}","Rollback: run Inspect Velocity Network with rollback_spark_background_profiler=true."]
                   for name,item in manifest["targets"].items(): report.append(f"{name}: prior backgroundProfiler={item['previous_backgroundProfiler']}; now false")
                   conclusion="success"
@@ -1458,12 +1468,15 @@ jobs:
                   restored=[]
                   for name,item in manifest.get("targets",{}).items():
                       if name not in targets or item.get("container")!=targets[name]: raise RuntimeError("Unexpected target in rollback metadata")
-                      if item.get("config")!=f"/var/lib/pterodactyl/volumes/{targets[name]}/config/spark/config.json": raise RuntimeError("Config path failed safety validation")
-                      if item.get("config_existed"):
-                          if not item.get("backup","").startswith(base+"/"): raise RuntimeError("Backup path failed safety validation")
-                          if sudo("cp","-a",item["backup"],item["config"]).returncode: raise RuntimeError(f"Could not restore {name} config")
-                      else:
-                          if sudo("rm","-f",item["config"]).returncode: raise RuntimeError(f"Could not remove generated {name} config")
+                      configs=item.get("configs")
+                      if not isinstance(configs,list) or not configs: raise RuntimeError(f"No saved Spark configs for {name}")
+                      for config in configs:
+                          surface=config.get("surface")
+                          relative={"plugin":"plugins/spark/config.json","paper":"config/spark/config.json"}.get(surface)
+                          expected=f"/var/lib/pterodactyl/volumes/{targets[name]}/{relative}" if relative else ""
+                          if config.get("config")!=expected: raise RuntimeError("Config path failed safety validation")
+                          if config.get("config_existed") is not True or not config.get("backup","").startswith(base+"/") or ".." in config["backup"].split("/"): raise RuntimeError("Backup path failed safety validation")
+                          if sudo("cp","-a",config["backup"],config["config"]).returncode: raise RuntimeError(f"Could not restore {name} {surface} config")
                       restored.append(name)
                   for name in restored:
                       cid=targets[name]
@@ -1475,14 +1488,19 @@ jobs:
                   conclusion="success"
           except Exception as exc:
               report.append(f"ERROR: {type(exc).__name__}: {exc}")
-              if locals().get("apply",False):
-                  # Restore exact original files if an apply failed partway through.
-                  for name in touched:
-                      item=manifest.get("targets",{}).get(name,{})
-                      if item.get("config_existed") and item.get("backup"): sudo("cp","-a",item["backup"],item["config"])
-                      elif item.get("config"): sudo("rm","-f",item["config"])
-                  for name in restarted: sudo("docker","restart",targets[name],timeout=180)
-                  sudo("rm","-f",state)
+              if locals().get("apply",False) and state_created:
+                  # Restore exact original files if an apply failed partway through; retain state if cleanup is incomplete.
+                  cleanup_ok=True
+                  for name,config in touched:
+                      backup=config.get("backup","")
+                      if not config.get("config_existed") or not backup.startswith(manifest.get("backup_dir","")+"/") or sudo("cp","-a",backup,config["config"]).returncode:
+                          cleanup_ok=False
+                  for name in restarted:
+                      if sudo("docker","restart",targets[name],timeout=180).returncode: cleanup_ok=False
+                  if cleanup_ok:
+                      sudo("rm","-f",state)
+                  else:
+                      report.append("Rollback incomplete; saved backup state retained for retry")
                   if touched: report.append("Best-effort exact-config rollback attempted")
           summary="\n".join(report)
           payload=json.dumps({"name":"spark-background-profiler-change","head_sha":os.environ["SHA"],"status":"completed","conclusion":conclusion,"output":{"title":"Spark Background Profiler Native Server Tuning","summary":"```text\n"+summary+"\n```"}}).encode()

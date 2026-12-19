@@ -1595,6 +1595,19 @@ jobs:
               aliases=run("cat",root+"/commands.yml")
               alias_lines=[line.strip() for line in aliases.stdout.splitlines() if re.search(r"^\\s*(pl|plugins)\\s*:|bukkit\\.command\\.plugins",line,re.I)] if aliases and aliases.returncode==0 else []
               report.append("Explicit /pl or /plugins aliases in commands.yml: "+(", ".join(alias_lines[:20]) if alias_lines else "none found"))
+              if name=="OneBlock":
+                  for relative,pattern,label in (("plugins/EconomyShopGUI/config.yml",r"CONFIRM|buy-screen|sell-screen|transaction", "EconomyShopGUI transaction config"),("plugins/DeluxeMenus",r"coinshop-Grade|coinshop-Particule|coinshop-ranks|coinshop-particles", "DeluxeMenus coinshop references")):
+                      search=run("grep","-RniE","--include=*.yml",pattern,root+"/"+relative)
+                      hits=search.stdout.splitlines() if search and search.returncode in (0,1) else []
+                      safe=[line[:300] for line in hits if not re.search(r"password|secret|token|database|mysql|username",line,re.I)]
+                      report.append(label+":\n"+("\n".join(safe[:50]) if safe else "no matching config lines or path unavailable"))
+                  if log and log.returncode==0:
+                      rows=log.stdout.splitlines(); failures=[]
+                      for i,line in enumerate(rows):
+                          if re.search(r"Error occurred while enabling EconomyShopGUI|Caused by:.*IridiumMobCoins|Could not find and open menu",line,re.I):
+                              context=rows[i:min(i+8,len(rows))]
+                              failures.extend(x[:300] for x in context if not re.search(r"player|uuid|address|password|token",x,re.I))
+                      report.append("OneBlock relevant startup/menu failure context (filtered):\n"+("\n".join(failures[-40:]) if failures else "none found"))
           summary="\n".join(report)
           payload=json.dumps({"name":"server-menu-health-audit","head_sha":os.environ["SHA"],"status":"completed","conclusion":"success","output":{"title":"Survival / OneBlock Menu Health Audit (Read Only)","summary":"```text\n"+summary[:25000]+"\n```"}}).encode()
           req=urllib.request.Request(f"https://api.github.com/repos/{os.environ['REPO']}/check-runs",data=payload,headers={"Authorization":f"Bearer {os.environ['GH_TOKEN']}","Accept":"application/vnd.github+json","Content-Type":"application/json","User-Agent":"mcbot-menu-health-audit"},method="POST")

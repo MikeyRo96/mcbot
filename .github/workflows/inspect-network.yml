@@ -831,7 +831,7 @@ jobs:
                           if m: values[m.group(1)]=m.group(2)
                   if values.get("enabled")!="true" or values.get("value")!="0": raise RuntimeError(f"{name} config verification failed: {values}")
               for name,data in manifest["targets"].items():
-                  r=sudo("docker","restart",data["container"],timeout=90)
+                  r=sudo("docker","restart",data["container"],timeout=150)
                   if r.returncode: raise RuntimeError(f"Could not restart {name} backend")
                   restarted.append(name)
                   st=sudo("docker","inspect","-f","{{.State.Status}}",data["container"])

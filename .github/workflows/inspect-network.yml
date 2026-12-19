@@ -1642,8 +1642,24 @@ jobs:
                   lp_files=run("grep","-RIlE","--include=*.yml","--include=*.json","bukkit\.command\.plugins|minecraft\.command\.plugins",root+"/plugins/LuckPerms",root+"/permissions.yml")
                   lp_paths=lp_files.stdout.splitlines() if lp_files and lp_files.returncode==0 else []
                   lp_categories={"user":sum("/users/" in x for x in lp_paths),"group":sum("/groups/" in x for x in lp_paths),"other local config":sum("/users/" not in x and "/groups/" not in x for x in lp_paths)}
+                  permission_values={"true":0,"false":0,"unknown":0}
+                  def scan_permission(obj):
+                      if isinstance(obj,dict):
+                          node=obj.get("permission",obj.get("node"))
+                          if node in ("bukkit.command.plugins","minecraft.command.plugins"):
+                              value=obj.get("value")
+                              permission_values[str(value).lower() if value is not None else "unknown"]+=1
+                          for value in obj.values(): scan_permission(value)
+                      elif isinstance(obj,list):
+                          for value in obj: scan_permission(value)
+                  for path in lp_paths:
+                      if "/users/" in path and path.endswith(".json"):
+                          user_data=run("cat",path)
+                          if user_data and user_data.returncode==0:
+                              try: scan_permission(json.loads(user_data.stdout))
+                              except Exception: pass
                   lp_storage=run("grep","-nE","^storage-method:",root+"/plugins/LuckPerms/config.yml")
-                  report.append("Local LuckPerms files explicitly containing a plugin-list permission node: "+str(lp_categories))
+                  report.append("Local LuckPerms files explicitly containing a plugin-list permission node: "+str(lp_categories)+"; values: "+str(permission_values))
                   report.append("LuckPerms storage-method setting: "+("; ".join(x.strip() for x in lp_storage.stdout.splitlines()[:3]) if lp_storage and lp_storage.returncode==0 else "config unavailable"))
                   report.append("Declared DeluxeMenus IDs: "+(", ".join(sorted(declared)) if declared else "none read"))
                   refs=[]

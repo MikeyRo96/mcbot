@@ -1683,8 +1683,17 @@ jobs:
                   report.append("Local LuckPerms files explicitly containing a plugin-list permission node: "+str(lp_categories)+"; values: "+str(permission_values))
                   report.append("LuckPerms storage-method setting: "+("; ".join(x.strip() for x in lp_storage.stdout.splitlines()[:3]) if lp_storage and lp_storage.returncode==0 else "config unavailable"))
                   report.append("Declared DeluxeMenus IDs: "+(", ".join(sorted(declared)) if declared else "none read"))
-                  refs=[]
                   menu_root=root+"/plugins/DeluxeMenus/gui_menus"
+                  menu_command_config=[]
+                  for menu_name in ("quests","chatcolor"):
+                      menu_path=menu_root+"/"+menu_name+".yml"
+                      menu_data=run("cat",menu_path)
+                      if menu_data and menu_data.returncode==0:
+                          settings=[row.strip() for row in menu_data.stdout.splitlines() if re.match(r"^(open_command|register_command)\s*:",row)]
+                          menu_command_config.append(menu_name+": "+("; ".join(settings) if settings else "no open_command/register_command key"))
+                      else: menu_command_config.append(menu_name+": menu file unavailable")
+                  report.append("DeluxeMenus command settings for target menus: "+" | ".join(menu_command_config))
+                  refs=[]
                   menu_files=run("find",menu_root,"-type","f","-iname","*.yml","-printf","%p\\n")
                   for path in (menu_files.stdout.splitlines() if menu_files and menu_files.returncode==0 else []):
                       loaded=run("cat",path)

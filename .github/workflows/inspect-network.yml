@@ -1429,7 +1429,7 @@ jobs:
   manage_spark_background_profiler:
     if: ${{ inputs.disable_spark_background_profiler == true || inputs.rollback_spark_background_profiler == true }}
     runs-on: self-hosted
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - name: Back up and disable Spark continuous sampling, or restore its prior config
         env:
@@ -1441,13 +1441,13 @@ jobs:
         run: |
           python3 - <<'PY'
           import os,subprocess,json,urllib.request,time,re
-          targets={"Lobby":"df7b528b-6e27-4f9a-86be-d9fc813b7a81"}
+          targets={"Lobby":"df7b528b-6e27-4f9a-86be-d9fc813b7a81","Survival":"b0b4d978-4dbe-494d-be90-97913fcc3d78","OneBlock":"12962e8c-2b72-4100-85a4-eea0b44d5b70"}
           state="/var/lib/pterodactyl/backups/mcbot-spark-background-profiler-state.json"
-          report=[]; conclusion="failure"; touched=[]; restarted=[]; state_created=False
+          report=[]; conclusion="failure"; touched=[]; restarted=[]; state_created=False; state_preexisting=False; state_original=None
           def sudo(*args,input=None,timeout=30):
               return subprocess.run(["sudo","-n",*args],input=input,capture_output=True,text=True,timeout=timeout)
           def verify_boot(cid):
-              for _ in range(150):
+              for _ in range(300):
                   st=sudo("docker","inspect","-f","{{.State.Status}}",cid)
                   logs=sudo("tail","-n","1200",f"/var/lib/pterodactyl/volumes/{cid}/logs/latest.log")
                   if st.returncode==0 and st.stdout.strip()=="running" and logs.returncode==0:
@@ -1478,13 +1478,25 @@ jobs:
               rollback=os.environ.get("ROLLBACK","false").lower()=="true"
               if apply==rollback: raise RuntimeError("Choose exactly one action: disable or rollback")
               if apply:
-                  if sudo("test","-e",state).returncode==0: raise RuntimeError("An active Spark backup exists; roll it back before applying again")
-                  stamp=time.strftime("%Y%m%d-%H%M%S")
-                  backup_dir=f"/var/lib/pterodactyl/backups/mcbot-spark-background-profiler-{stamp}"
-                  if sudo("mkdir","-p",backup_dir).returncode: raise RuntimeError("Could not create backup directory")
-                  manifest={"backup_dir":backup_dir,"targets":{}}
+                  state_raw=sudo("cat",state)
+                  if state_raw.returncode:
+                      stamp=time.strftime("%Y%m%d-%H%M%S")
+                      backup_dir=f"/var/lib/pterodactyl/backups/mcbot-spark-background-profiler-{stamp}"
+                      if sudo("mkdir","-p",backup_dir).returncode: raise RuntimeError("Could not create backup directory")
+                      manifest={"backup_dir":backup_dir,"targets":{}}
+                  else:
+                      state_preexisting=True
+                      manifest=json.loads(state_raw.stdout)
+                      state_original=json.loads(json.dumps(manifest))
+                      backup_dir=manifest.get("backup_dir","")
+                      if not backup_dir.startswith("/var/lib/pterodactyl/backups/mcbot-spark-background-profiler-") or ".." in backup_dir.split("/"): raise RuntimeError("Existing backup directory failed safety validation")
+                      if not isinstance(manifest.get("targets"),dict): raise RuntimeError("Existing Spark target manifest is invalid")
+                      for old_name,old_item in manifest["targets"].items():
+                          if old_name not in targets or old_item.get("container")!=targets[old_name]: raise RuntimeError("Existing Spark state has an unexpected target")
+                  new_targets={name:cid for name,cid in targets.items() if name not in manifest["targets"]}
+                  if not new_targets: raise RuntimeError("All selected Spark targets already have an active backup; roll back before reapplying")
                   # Spark may be provided by Paper or as a standalone plugin. Back up both documented config locations.
-                  for name,cid in targets.items():
+                  for name,cid in new_targets.items():
                       st=sudo("docker","inspect","-f","{{.State.Status}}",cid)
                       if st.returncode or st.stdout.strip()!="running": raise RuntimeError(f"{name} is not running; no settings changed")
                       configs=[]; found_existing=False
@@ -1506,7 +1518,8 @@ jobs:
                       manifest["targets"][name]={"container":cid,"configs":configs}
                   state_created=True
                   if sudo("tee",state,input=json.dumps(manifest),timeout=10).returncode: raise RuntimeError("Could not save rollback state")
-                  for name,item in manifest["targets"].items():
+                  for name in new_targets:
+                      item=manifest["targets"][name]
                       for config in item["configs"]:
                           raw=sudo("cat",config["config"]) if config["config_existed"] else None
                           if raw and raw.returncode: raise RuntimeError(f"Could not reread {name} {config['surface']} Spark config")
@@ -1520,10 +1533,10 @@ jobs:
                           check=json.loads(sudo("cat",config["config"]).stdout)
                           if check.get("backgroundProfiler") is not False: raise RuntimeError(f"Read-back failed for {name} {config['surface']} config")
                           config["previous_backgroundProfiler"]=previous
-                  # Persist pre-change values in state for auditable rollback reporting.
                   if sudo("tee",state,input=json.dumps(manifest),timeout=10).returncode: raise RuntimeError("Could not update rollback manifest")
                   verification={}
-                  for name,item in manifest["targets"].items():
+                  for name in new_targets:
+                      item=manifest["targets"][name]
                       r=sudo("docker","restart",item["container"],timeout=180)
                       if r.returncode: raise RuntimeError(f"Restart failed for {name}")
                       restarted.append(name)
@@ -1538,11 +1551,12 @@ jobs:
                       if not boot_ok or not config_ok or not thread_absent:
                           raise RuntimeError(f"{name} verification failed: boot={boot_ok}, configs_disabled={config_ok}, sampler_threads_absent={thread_absent} ({thread_detail}), startup_log_marker_seen={log_marker_seen}")
                       verification[name]={"log_marker_seen":log_marker_seen,"thread_detail":thread_detail}
-                  report=["Disabled Spark automatic background profiler on: "+", ".join(targets)+".","Verified the targeted backend completed startup, every Spark config path has backgroundProfiler=false, and no spark-async-sam thread name is present in the Java process thread list.","Survival and OneBlock were intentionally left unchanged after their previous restarts exceeded the startup verification window; this avoids another unverified restart.","A startup-log marker is reported as diagnostic only: the latest.log tail can contain stale startup lines and is not used alone to determine sampler state.","On-demand Spark commands/profile capability remain installed; no plugin was added or removed.",f"Backups and rollback state: {backup_dir}","Rollback: run Inspect Velocity Network with rollback_spark_background_profiler=true."]
+                  report=["Disabled Spark automatic background profiler on: "+", ".join(manifest["targets"])+".","Verified each newly targeted backend completed startup, both known Spark config paths have backgroundProfiler=false, and no spark-async-sam thread name is present.","A startup-log marker is diagnostic only; the latest.log tail can contain stale startup lines and is not used alone to determine sampler state.","On-demand Spark commands/profile capability remain installed; no plugin was added or removed.",f"Backups and rollback state: {backup_dir}","Rollback: run Inspect Velocity Network with rollback_spark_background_profiler=true."]
                   for name,result in verification.items(): report.append(f"{name}: startup-log marker seen={result['log_marker_seen']}; {result['thread_detail']}")
                   for name,item in manifest["targets"].items():
                       prior=", ".join(f"{config['surface']}={config.get('previous_backgroundProfiler','<default true>')}" for config in item["configs"])
                       report.append(f"{name}: prior backgroundProfiler values: {prior}; now false")
+                  if state_preexisting: report.append("Previously tuned backends were retained without a second restart.")
                   conclusion="success"
               else:
                   raw=sudo("cat",state)
@@ -1592,8 +1606,11 @@ jobs:
                   for name in restarted:
                       if sudo("docker","restart",targets[name],timeout=180).returncode: cleanup_ok=False
                   if cleanup_ok:
-                      sudo("rm","-f",state)
-                  else:
+                      if state_preexisting:
+                          if sudo("tee",state,input=json.dumps(state_original),timeout=10).returncode: cleanup_ok=False
+                      elif sudo("rm","-f",state).returncode:
+                          cleanup_ok=False
+                  if not cleanup_ok:
                       report.append("Rollback incomplete; saved backup state retained for retry")
                   if touched: report.append("Best-effort exact-config rollback attempted")
           summary="\n".join(report)

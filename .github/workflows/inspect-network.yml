@@ -1397,9 +1397,24 @@ jobs:
                       dones=list(re.finditer(r"Done \(.*For help, type",logs.stdout))
                       if starts and dones and dones[-1].start()>starts[-1].start():
                           tail=logs.stdout[starts[-1].start():]
-                          return True,"Starting background profiler" not in tail
+                          return True,"Starting background profiler" in tail
                   time.sleep(3)
               return False,False
+          def verify_sampler_threads_absent(cid):
+              top=sudo("docker","top",cid,"-eo","pid,comm")
+              if top.returncode: return False,"could not inspect process list"
+              pids=[]
+              for row in top.stdout.splitlines()[1:]:
+                  fields=row.split()
+                  if len(fields)>=2 and fields[0].isdigit() and "java" in fields[-1].lower(): pids.append(fields[0])
+              for pid in pids:
+                  if not pid.isdigit(): continue
+                  threads=sudo("bash","-lc",f"for f in /proc/{pid}/task/*/comm; do cat \"$f\"; done")
+                  if threads.returncode: continue
+                  active=[line.strip() for line in threads.stdout.splitlines() if line.strip().startswith("spark-async-sam")]
+                  if active: return False,", ".join(active[:4])
+              if not pids: return False,"no Java process found"
+              return True,"no spark-async-sam thread names observed"
           try:
               apply=os.environ.get("APPLY","false").lower()=="true"
               rollback=os.environ.get("ROLLBACK","false").lower()=="true"
@@ -1444,20 +1459,24 @@ jobs:
                           config["previous_backgroundProfiler"]=previous
                   # Persist pre-change values in state for auditable rollback reporting.
                   if sudo("tee",state,input=json.dumps(manifest),timeout=10).returncode: raise RuntimeError("Could not update rollback manifest")
+                  verification={}
                   for name,item in manifest["targets"].items():
                       r=sudo("docker","restart",item["container"],timeout=180)
                       if r.returncode: raise RuntimeError(f"Restart failed for {name}")
                       restarted.append(name)
-                      boot_ok,sampler_absent=verify_boot(item["container"])
+                      boot_ok,log_marker_seen=verify_boot(item["container"])
                       current_configs=[]
                       for config in item["configs"]:
                           check=sudo("cat",config["config"])
                           if check.returncode: raise RuntimeError(f"Could not verify {name} {config['surface']} Spark config")
                           current_configs.append(json.loads(check.stdout))
                       config_ok=all(c.get("backgroundProfiler") is False for c in current_configs)
-                      if not boot_ok or not config_ok or not sampler_absent:
-                          raise RuntimeError(f"{name} verification failed: boot={boot_ok}, configs_disabled={config_ok}, background sampler absent={sampler_absent}")
-                  report=["Disabled Spark automatic background profiler on Lobby, Survival and OneBlock.","Verified each backend completed startup and did not log 'Starting background profiler'.","On-demand Spark commands/profile capability remain installed; no plugin was added or removed.",f"Backups and rollback state: {backup_dir}","Rollback: run Inspect Velocity Network with rollback_spark_background_profiler=true."]
+                      thread_absent,thread_detail=verify_sampler_threads_absent(item["container"])
+                      if not boot_ok or not config_ok or not thread_absent:
+                          raise RuntimeError(f"{name} verification failed: boot={boot_ok}, configs_disabled={config_ok}, sampler_threads_absent={thread_absent} ({thread_detail}), startup_log_marker_seen={log_marker_seen}")
+                      verification[name]={"log_marker_seen":log_marker_seen,"thread_detail":thread_detail}
+                  report=["Disabled Spark automatic background profiler on Lobby, Survival and OneBlock.","Verified each backend completed startup, every existing Spark config has backgroundProfiler=false, and no spark-async-sam thread name is present in the Java process thread list.","A startup-log marker is reported as diagnostic only: the latest.log tail can contain stale startup lines and is not used alone to determine sampler state.","On-demand Spark commands/profile capability remain installed; no plugin was added or removed.",f"Backups and rollback state: {backup_dir}","Rollback: run Inspect Velocity Network with rollback_spark_background_profiler=true."]
+                  for name,result in verification.items(): report.append(f"{name}: startup-log marker seen={result['log_marker_seen']}; {result['thread_detail']}")
                   for name,item in manifest["targets"].items(): report.append(f"{name}: prior backgroundProfiler={item['previous_backgroundProfiler']}; now false")
                   conclusion="success"
               else:

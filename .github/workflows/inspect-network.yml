@@ -113,6 +113,10 @@ jobs:
               if not found: output.append("No session/timeout keys found in authentication plugin config files.")
               sp=sudo("grep", "-E", "^(online-mode|enforce-secure-profile)=", f"{root}/server.properties")
               if sp.returncode==0: output.append("server.properties: "+sp.stdout.strip().replace("\n", "; "))
+              if name=="Lobby":
+                  boot=sudo("tail","-n","600",root+"/logs/latest.log").stdout
+                  auth_lines=[line for line in boot.splitlines() if re.search(r"\[AuthMe\].*(enabl|load|error|warn)|Done \(",line,re.I)]
+                  output.append("Lobby AuthMe/boot markers:\n"+"\n".join(auth_lines[-20:]))
           summary="\n".join(output)
           payload=json.dumps({"name":"authentication-session-settings-audit","head_sha":os.environ["SHA"],"status":"completed","conclusion":"success","output":{"title":"Read-only Login Session Audit","summary":"```text\n"+summary[:50000]+"\n```"}}).encode()
           req=urllib.request.Request(f"https://api.github.com/repos/{os.environ['REPO']}/check-runs",data=payload,headers={"Authorization":f"Bearer {os.environ['GH_TOKEN']}","Accept":"application/vnd.github+json","Content-Type":"application/json","User-Agent":"mcbot-auth-session-inspector"},method="POST")

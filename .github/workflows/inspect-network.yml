@@ -68,6 +68,11 @@ on:
         required: false
         type: boolean
         default: false
+      fix_lobby_registration_limit:
+        description: Back up and raise AuthMe's shared-IP registration cap, then hot-reload Lobby without restarting
+        required: false
+        type: boolean
+        default: false
       audit_lobby_access_chat:
         description: Read-only audit of Lobby registration, maintenance/whitelist, and chat disconnect causes
         required: false
@@ -1732,6 +1737,91 @@ jobs:
           payload=json.dumps({"name":"server-menu-health-audit","head_sha":os.environ["SHA"],"status":"completed","conclusion":"success","output":{"title":"Survival / OneBlock Menu Health Audit (Read Only)","summary":"```text\n"+summary[:25000]+"\n```"}}).encode()
           req=urllib.request.Request(f"https://api.github.com/repos/{os.environ['REPO']}/check-runs",data=payload,headers={"Authorization":f"Bearer {os.environ['GH_TOKEN']}","Accept":"application/vnd.github+json","Content-Type":"application/json","User-Agent":"mcbot-menu-health-audit"},method="POST")
           urllib.request.urlopen(req,timeout=20).read()
+          PY
+
+  fix_lobby_registration_limit:
+    if: ${{ inputs.fix_lobby_registration_limit == true }}
+    runs-on: self-hosted
+    timeout-minutes: 6
+    steps:
+      - name: Back up AuthMe registration cap and hot-reload Lobby without restarting or disconnecting players
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+        run: |
+          python3 - <<'PY'
+          import os,subprocess,json,urllib.request,re,time,signal,datetime
+          cid="df7b528b-6e27-4f9a-86be-d9fc813b7a81"
+          root=f"/var/lib/pterodactyl/volumes/{cid}"
+          config_path=root+"/plugins/AuthMe/config.yml"
+          original=None; backup=""; changed=False
+          report=[]; conclusion="failure"
+          def sudo(*args,input=None,timeout=20):
+              return subprocess.run(["sudo","-n",*args],input=input,capture_output=True,text=True,timeout=timeout)
+          def command(text):
+              proc=None
+              try:
+                  proc=subprocess.Popen(["sudo","-n","docker","attach","--sig-proxy=false",cid],stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,start_new_session=True)
+                  proc.stdin.write(text.encode("utf-8")+b"\r"); proc.stdin.flush()
+                  time.sleep(2.5)
+                  os.killpg(proc.pid,signal.SIGTERM)
+                  output,_=proc.communicate(timeout=3)
+                  return re.sub(r"\x1b\[[0-9;]*m","",output.decode("utf-8","replace"))
+              except Exception:
+                  if proc is not None:
+                      try: os.killpg(proc.pid,signal.SIGKILL)
+                      except Exception: pass
+                  return ""
+          def reload_success(output):
+              return bool(re.search(r"configuration and database have been reloaded correctly|config(?:uration)?[^\n]{0,80}reload(?:ed)?[^\n]{0,40}(?:success|correct)|reload(?:ed)?[^\n]{0,80}(?:success|correct)",output,re.I))
+          try:
+              state=sudo("docker","inspect","-f","{{.State.Status}} {{.State.StartedAt}}",cid)
+              if state.returncode or not state.stdout.strip().startswith("running "): raise RuntimeError("Lobby is not running; no files changed")
+              old_started=state.stdout.strip().split(" ",1)[1]
+              props=sudo("grep","-E","^(white-list|enable-rcon)=",root+"/server.properties")
+              if props.returncode or not re.search(r"(?m)^white-list=false$",props.stdout): raise RuntimeError("Lobby whitelist state is not confirmed false; no files changed")
+              stdin_state=sudo("docker","inspect","-f","{{.Config.OpenStdin}} {{.Config.Tty}}",cid)
+              if stdin_state.returncode or stdin_state.stdout.strip()!="true true": raise RuntimeError("Safe Lobby console attachment is unavailable; no files changed")
+              read=sudo("cat",config_path)
+              if read.returncode: raise RuntimeError("AuthMe config not readable; no files changed")
+              original=read.stdout
+              matches=list(re.finditer(r"(?m)^(\s*maxRegPerIp\s*:\s*)1(\s*(?:#.*)?)$",original,re.I))
+              if len(matches)!=1: raise RuntimeError(f"Expected one maxRegPerIp: 1 setting; found {len(matches)}; no files changed")
+              updated=re.sub(r"(?m)^(\s*maxRegPerIp\s*:\s*)1(\s*(?:#.*)?)$",r"\g<1>5\g<2>",original,count=1,flags=re.I)
+              if updated==original or not re.search(r"(?m)^\s*maxRegPerIp\s*:\s*5\s*(?:#.*)?$",updated,re.I): raise RuntimeError("New AuthMe cap failed validation; no files changed")
+              stamp=datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%d-%H%M%S")
+              backup=f"/var/lib/pterodactyl/backups/mcbot-lobby-authme-registration-{stamp}/AuthMe-config.yml"
+              if sudo("mkdir","-p",os.path.dirname(backup)).returncode: raise RuntimeError("Could not create backup directory; no files changed")
+              if sudo("cp","-a",config_path,backup).returncode: raise RuntimeError("Could not back up AuthMe config; no files changed")
+              changed=True
+              write=sudo("tee",config_path,input=updated)
+              if write.returncode: raise RuntimeError("Could not write AuthMe config")
+              verify=sudo("cat",config_path)
+              if verify.returncode or verify.stdout!=updated: raise RuntimeError("AuthMe config read-back mismatch")
+              print(f"Backed up AuthMe config to {backup}; raising maxRegPerIp from 1 to 5. No restart will be issued.",flush=True)
+              output=command("authme reload")
+              if not reload_success(output): raise RuntimeError("AuthMe reload success was not confirmed through the live Lobby console")
+              current=sudo("docker","inspect","-f","{{.State.Status}} {{.State.StartedAt}}",cid)
+              if current.returncode or current.stdout.strip()!="running "+old_started: raise RuntimeError("Lobby process state changed during the hot reload")
+              verify=sudo("cat",config_path)
+              if verify.returncode or not re.search(r"(?m)^\s*maxRegPerIp\s*:\s*5\s*(?:#.*)?$",verify.stdout,re.I): raise RuntimeError("AuthMe registration cap did not remain set after reload")
+              report=["Raised AuthMe maxRegPerIp from 1 to 5 so up to five distinct registrations can share a public IP.",f"Backup: {backup}","AuthMe confirmed a successful live reload through the Lobby console.","Lobby remained running with the same process start time; no restart, maintenance mode, whitelist change, or player disconnect was issued."]
+              conclusion="success"
+          except Exception as exc:
+              report.append(f"ERROR: {type(exc).__name__}: {exc}")
+              if backup: report.append("Backup: "+backup)
+              if changed and original is not None:
+                  restored=sudo("tee",config_path,input=original)
+                  report.append("Restored original AuthMe config: "+("yes" if restored.returncode==0 else "FAILED"))
+                  if restored.returncode==0:
+                      output=command("authme reload")
+                      report.append("Reloaded restored config through Lobby console: "+("confirmed" if reload_success(output) else "not confirmed"))
+          summary="\n".join(report)
+          payload=json.dumps({"name":"lobby-authme-registration-fix","head_sha":os.environ["SHA"],"status":"completed","conclusion":conclusion,"output":{"title":"Lobby AuthMe Shared-IP Registration Fix","summary":"```text\n"+summary[:12000]+"\n```"}}).encode()
+          req=urllib.request.Request(f"https://api.github.com/repos/{os.environ['REPO']}/check-runs",data=payload,headers={"Authorization":f"Bearer {os.environ['GH_TOKEN']}","Accept":"application/vnd.github+json","Content-Type":"application/json","User-Agent":"mcbot-lobby-authme-registration-fix"},method="POST")
+          urllib.request.urlopen(req,timeout=20).read()
+          if conclusion!="success": raise SystemExit(1)
           PY
 
   audit_lobby_access_chat:

@@ -2734,16 +2734,16 @@ jobs:
                   command += " server=survival"
               response = send_command(command)
               check = send_command(f"lp user {player} permission check {permission}" + (" server=survival" if not local_storage else ""))
-              head_before = send_command(f"data get entity {player} Inventory[{{Slot:103b}}]")
+              head_before = send_command(f"minecraft:data get entity {player} Inventory[{{Slot:103b}}]")
               if "minecraft:end_rod" in head_before.lower():
                   equip = "End Rod era deja pe cap; nicio schimbare."
                   head_check = head_before
               elif "no elements matching inventory" in head_before.lower():
-                  equip = send_command(f"item replace entity {player} armor.head from entity {player} weapon.mainhand")
-                  head_check = send_command(f"data get entity {player} Inventory[{{Slot:103b}}]")
+                  equip = send_command(f"minecraft:item replace entity {player} armor.head from entity {player} weapon.mainhand")
+                  head_check = send_command(f"minecraft:data get entity {player} Inventory[{{Slot:103b}}]")
                   if "minecraft:end_rod" in head_check.lower():
-                      send_command(f"item replace entity {player} weapon.mainhand with minecraft:air")
-                      head_check = send_command(f"data get entity {player} Inventory[{{Slot:103b}}]")
+                      send_command(f"minecraft:item replace entity {player} weapon.mainhand with minecraft:air")
+                      head_check = send_command(f"minecraft:data get entity {player} Inventory[{{Slot:103b}}]")
               else:
                   equip = "Slotul de cap este ocupat; pastrat intact."
                   head_check = head_before

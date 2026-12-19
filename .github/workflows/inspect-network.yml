@@ -1208,6 +1208,15 @@ jobs:
               report.append("Container: " + (state.stdout.strip() if state and state.returncode == 0 else "not found / inspect failed"))
               limits = run(["sudo", "-n", "docker", "inspect", "-f", "cpu_quota={{.HostConfig.CpuQuota}} cpu_period={{.HostConfig.CpuPeriod}} cpuset={{.HostConfig.CpusetCpus}} memory_limit={{.HostConfig.Memory}} memory_swap={{.HostConfig.MemorySwap}}", cid])
               report.append("Configured cgroup limits: " + (limits.stdout.strip() if limits and limits.returncode == 0 else "unavailable"))
+              envdump = run(["sudo", "-n", "docker", "inspect", "-f", "{{range .Config.Env}}{{println .}}{{end}}", cid])
+              spark_env = []
+              if envdump and envdump.returncode == 0:
+                  for entry in envdump.stdout.splitlines():
+                      if entry.startswith(("SPARK_BACKGROUND_PROFILER=", "SPARK_BACKGROUNDPROFILER=")):
+                          spark_env.append(entry)
+                      elif entry.startswith(("JAVA_TOOL_OPTIONS=", "JAVA_OPTS=")):
+                          spark_env.extend(re.findall(r"-Dspark\.backgroundProfiler(?:=\S+)?", entry))
+              report.append("Spark background-profiler environment overrides: " + (", ".join(spark_env) if spark_env else "none found"))
               top = run(["sudo", "-n", "docker", "top", cid, "-eo", "pid,comm,pcpu,pmem,nlwp,etime"])
               if top and top.returncode == 0:
                   rows = top.stdout.splitlines()
@@ -1218,6 +1227,9 @@ jobs:
                       if fields and fields[0].isdigit():
                           java_pids[name] = int(fields[0])
                           status = run(["sudo", "-n", "bash", "-lc", f"grep -E '^(Name|State|Threads|VmRSS|VmSwap|voluntary_ctxt_switches|nonvoluntary_ctxt_switches):' /proc/{fields[0]}/status; cat /proc/{fields[0]}/schedstat 2>/dev/null"])
+                          prop_code="import sys; a=open(sys.argv[1],'rb').read().split(b'\\0'); print('\\n'.join(x.decode(errors='replace') for x in a if x.startswith(b'-Dspark.backgroundProfiler')))"
+                          prop=run(["sudo","-n","python3","-c",prop_code,f"/proc/{fields[0]}/cmdline"])
+                          if prop and prop.stdout.strip(): report.append("Spark JVM property override: "+prop.stdout.strip())
                           if status and status.returncode == 0:
                               report.append("Java host /proc selected counters:\n" + status.stdout.strip()[:2500])
               else:

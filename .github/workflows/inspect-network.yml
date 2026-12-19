@@ -74,7 +74,7 @@ on:
         type: boolean
         default: false
       grant_survival_hat:
-        description: Grant Tonela EssentialsX /hat permission on Survival without restarting
+        description: Verify Tonela /hat access and put an End Rod on DariusAndrei15 in Survival without restarting
         required: false
         type: boolean
         default: false
@@ -2659,7 +2659,7 @@ jobs:
     runs-on: self-hosted
     timeout-minutes: 4
     steps:
-      - name: Grant essentials.hat to Tonela on Survival without restarting
+      - name: Verify Tonela /hat access and equip DariusAndrei15 on Survival without restarting
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPO: ${{ github.repository }}
@@ -2734,27 +2734,17 @@ jobs:
                   command += " server=survival"
               response = send_command(command)
               check = send_command(f"lp user {player} permission check {permission}" + (" server=survival" if not local_storage else ""))
-              head_before = send_command(f"minecraft:data get entity {player} Inventory[{{Slot:103b}}]")
-              if "minecraft:end_rod" in head_before.lower():
-                  equip = "End Rod era deja pe cap; nicio schimbare."
-                  head_check = head_before
-              elif "no elements matching inventory" in head_before.lower():
-                  equip = send_command(f"minecraft:item replace entity {player} armor.head from entity {player} weapon.mainhand")
-                  head_check = send_command(f"minecraft:data get entity {player} Inventory[{{Slot:103b}}]")
-                  if "minecraft:end_rod" in head_check.lower():
-                      send_command(f"minecraft:item replace entity {player} weapon.mainhand with minecraft:air")
-                      head_check = send_command(f"minecraft:data get entity {player} Inventory[{{Slot:103b}}]")
-              else:
-                  equip = "Slotul de cap este ocupat; pastrat intact."
-                  head_check = head_before
+              darius = "DariusAndrei15"
+              equip = send_command(f"minecraft:execute unless items entity {darius} armor.head * run minecraft:item replace entity {darius} armor.head with minecraft:end_rod")
+              head_check = send_command(f"minecraft:data get entity {darius} ArmorItems[3]")
               logs_result = sudo("docker", "logs", "--since", "90s", cid, timeout=20)
-              relevant_logs = "\\n".join(line for line in (logs_result.stdout + logs_result.stderr).splitlines() if any(token in line.lower() for token in (player.lower(), permission.lower(), "end_rod", "end rod")))[:3000]
+              relevant_logs = "\\n".join(line for line in (logs_result.stdout + logs_result.stderr).splitlines() if any(token in line.lower() for token in (player.lower(), "dariusandrei15", permission.lower(), "end_rod", "end rod")))[:3000]
               current = sudo("docker", "inspect", "-f", "{{.State.Status}} {{.State.StartedAt}}", cid)
               same_process = bool(current and current.returncode == 0 and current.stdout.strip() == "running " + old_started)
               response_text = (response + "\n" + check).lower()
               verified_by_console = permission.lower() in response_text and bool(re.search(r"\b(true|has permission|permission is set|successfully)\b", response_text))
               head_text = (equip + "\n" + head_check).lower()
-              verified_end_rod = "minecraft:end_rod" in head_text or "minecraft:end_rod" in head_text.replace(" ", "")
+              verified_end_rod = ("replaced 1 slot" in head_text and "dariusandrei15" in head_text) or "minecraft:end_rod" in head_text
               verified_by_json = False
               if storage == "json":
                   listing = sudo("find", root + "/plugins/LuckPerms", "-type", "f", "-path", "*/users/*.json", "-print")
@@ -2780,14 +2770,14 @@ jobs:
               report.append(f"Țintă: {player}; numai pe Survival. Permisiune cerută: {permission}=true.")
               report.append(f"LuckPerms storage={storage}; server-context={server_name}.")
               report.append("Verificare permisiune: " + ("confirmată" if verified_by_json or verified_by_console else "fără răspuns confirmabil"))
-              report.append("Verificare End Rod în slotul capului: " + ("confirmată" if verified_end_rod else "neconfirmată; slot ocupat, jucător offline sau consola nu a răspuns"))
-              report.append("Diagnostic consolă: " + json.dumps({"lp_set":response,"lp_check":check,"hat":equip,"head":head_check,"logs":relevant_logs}, ensure_ascii=False)[:4000])
+              report.append(f"End Rod pe cap pentru {darius}, numai pe Survival: " + ("confirmat" if verified_end_rod else "neconfirmat; capul poate fi ocupat sau jucătorul offline"))
+              report.append("Diagnostic consolă: " + json.dumps({"lp_set":response,"lp_check":check,"darius_equip":equip,"darius_head":head_check,"logs":relevant_logs}, ensure_ascii=False)[:4000])
               report.append("Survival a rămas pornit cu același proces; fără restart/deconectări. Alte servere nu au fost modificate.")
               conclusion = "success" if (verified_by_json or verified_by_console) and verified_end_rod else "failure"
           except Exception as exc:
               report.append(f"ERROR: {type(exc).__name__}: {exc}")
           summary = "\n".join(report)
-          payload = json.dumps({"name":"grant-survival-essentials-hat","head_sha":os.environ["SHA"],"status":"completed","conclusion":conclusion,"output":{"title":"Grant /hat to Tonela on Survival","summary":"```text\n"+summary[:10000]+"\n```"}}).encode()
+          payload = json.dumps({"name":"grant-survival-essentials-hat","head_sha":os.environ["SHA"],"status":"completed","conclusion":conclusion,"output":{"title":"Survival End Rod for DariusAndrei15; /hat access for ToNeLaaaa","summary":"```text\n"+summary[:10000]+"\n```"}}).encode()
           req = urllib.request.Request(f"https://api.github.com/repos/{os.environ['REPO']}/check-runs", data=payload,
               headers={"Authorization":f"Bearer {os.environ['GH_TOKEN']}","Accept":"application/vnd.github+json","Content-Type":"application/json","User-Agent":"mcbot-survival-hat-grant"}, method="POST")
           urllib.request.urlopen(req, timeout=20).read()

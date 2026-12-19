@@ -1,0 +1,74 @@
+# Stabilizarea latenței Minecraft din România — cercetare și plan de test
+
+Data cercetării: 3 decembrie 2026. Ținta declarată: `169.58.65.236:25565` (listener Velocity confirmat în audit). Scop: reducerea jitterului și a vârfurilor de latență pentru jucători din România, nu obținerea unei valori cosmetice de ping.
+
+## Rezumat executiv
+
+- **Modificări deja prezente pe VPS:** BBR este activ, `fq_codel` este pe `eth0`, iar DNS Cloudflare (`1.1.1.1`, `1.0.0.1`) este adăugat persistent alături de resolverele providerului. Resolverul VPS afectează lookup-urile inițiate de VPS, nu RTT-ul conexiunii Minecraft deja deschise.
+- **Modificare tehnică făcută în această etapă:** workflow-ul read-only `advanced_live_tcp_audit` (commit `5185c11`) eșantionează timp de 30 s RTT/retransmisii pentru conexiunile TCP active către listenerul Velocity, fără a salva adresele jucătorilor. YAML și toate blocurile Python au fost validate; jobul GitHub a rulat cu succes.
+- **Rezultatul testului live:** listener `25565`; zero socketuri de jucători detectate în cele 30 de eșantioane; zero RTT-uri și, prin urmare, nicio statistică sau concluzie despre pingul jucătorilor. Proba nu a fost flood, test de throughput sau captură de pachete. A rulat de pe VPS, în namespace-ul de rețea al Velocity; nu a măsurat traseul clientului din România.
+- **Nu am schimbat BBR în CUBIC, nu am instalat tweak-uri și nu am rulat încărcare de rețea.** Există o relatare Reddit despre chunk-uri lente cu BBR, dar e anecdotică și fără măsurători independente; justifică un A/B controlat, nu o schimbare oarbă.
+
+## Ce merită făcut — în ordinea probabilității de a ajuta
+
+| Prioritate | Intervenție / „life hack” | Unde acționează | Verdict / măsurare |
+|---|---|---|---|
+| 1 | Ethernet în loc de Wi-Fi; dacă e imposibil, 5 GHz/6 GHz, semnal bun, canal mai puțin aglomerat și test în același loc | PC-ul jucătorului și rețeaua locală | Testează ping simultan la gateway-ul routerului și la server. Dacă doar gateway-ul are jitter, problema e în Wi-Fi/LAN. |
+| 2 | Oprește temporar uploadurile cloud, backupurile, update-urile Steam/Windows și transferurile din casă; compară apoi | Rețeaua casei | Foarte bun test de diagnostic. Dacă pingul explodează doar sub încărcare, testează bufferbloat. |
+| 3 | SQM cu CAKE sau FQ-CoDel pe routerul WAN; pornește în jur de 90% din vitezele reale stabile și ajustează separat upload/download | Routerul jucătorului, la coada bottleneck-ului | Candidat principal pentru ping care crește când conexiunea e ocupată. OpenWrt avertizează că SQM consumă CPU și că hardware flow offloading poate ocoli SQM. Confirmă cu teste idle și sub upload/download. |
+| 4 | MTR/traceroute repetat către IP-ul serverului, de pe conexiunea jucătorului, în perioade bune și rele | Ruta client → server | Arată schimbări și întârzieri de traseu; pierderea la un hop intermediar nu dovedește pierdere cap-la-cap, deoarece routerele pot limita ICMP. |
+| 5 | Compară afișajul Minecraft `/ping`/Spark cu RTT TCP-ul socketului activ, MSPT/TPS și utilizarea CPU a proxy-ului/backend-ului | Server și client | Ajută să separi RTT-ul rețelei de tick lag, GC sau procesare Netty. Colectează în timpul simptomului, nu după. |
+| 6 | Test A/B al algoritmului TCP BBR vs CUBIC, cu același jucător, rută și activitate; păstrează rezultatul care câștigă | VPS-ul, pentru traficul TCP emis de el | Candidatul de tuning rămas. Modifică transportul TCP de pe server, nu UDP și nu conexiunea clientului în general. Nu îl schimbăm fără o pereche de măsurători și rollback. |
+| 7 | Scade `view-distance`/`simulation-distance` sau ajustează compression threshold numai dacă datele arată chunk burst, CPU sau bandă insuficientă | Paper/Purpur | Poate reduce volumul de chunk-uri și muncă server-side; nu scurtează ruta și nu reduce automat RTT-ul idle. Are tradeoff vizibil în gameplay/CPU/bandă. |
+| 8 | Schimbă regiunea/providerul serverului dacă latența minimă cablată este mare și stabilă, ori dacă ruta are ocol/congestie constantă | Locația/datacenterul și peering-ul | Singura cale structurală de a reduce distanța/rutarea proastă. Compară întâi pingul din mai multe ISP-uri românești și verifică geolocația reală a VPS-ului; nu presupune țara după IP. |
+
+### Pașii următorului test util
+
+1. Un jucător se conectează la `169.58.65.236:25565` și reproduce problema. În intervalul respectiv se rulează workflow-ul `Inspect Velocity Network` cu `advanced_live_tcp_audit=true`.
+2. De pe PC-ul jucătorului, în PowerShell, în timp ce e conectat: `ping -n 120 169.58.65.236` și `tracert -d 169.58.65.236`. Notează ora, ISP, Ethernet/Wi-Fi, pingul Minecraft și dacă altcineva folosea intens conexiunea. Nu trimite capturi cu IP-ul public propriu dacă nu dorești să-l dezvălui.
+3. Repetă o rundă când nimeni nu folosește masiv internetul și una în timp ce un alt dispozitiv face un upload/download controlat. Oprește sarcina imediat după probă; nu face test de volum în timpul jocului normal.
+4. Dacă se vede o creștere sub sarcină, ajustează SQM pe routerul de acasă. Dacă idle-ul e deja mare/jittery, păstrează rezultatele MTR pentru ISP/provider și nu „repara” cu DNS.
+5. Numai după baseline live, compară BBR cu CUBIC pe VPS într-o fereastră scurtă, cu același jucător conectat și cu rollback pregătit. Schimbarea globală poate afecta și alte conexiuni TCP, deci trebuie coordonată.
+
+## Cercetare și triajul surselor
+
+### A. Dovezi/documentație cu încredere mai mare
+
+- [OpenWrt SQM — documentație oficială](https://openwrt.org/docs/guide-user/network/traffic-shaping/sqm): SQM țintește bufferbloat la router; recomandă măsurarea vitezei/latency înainte și după, CAKE/FQ-CoDel și un start la circa 90% din throughputul măsurat. Menționează limitările CPU și incompatibilitatea hardware flow offloading. **Relevant în principal la routerul clientului din România, nu automat la VPS.**
+- [Bufferbloat.net CoDel/FQ-CoDel](https://www.bufferbloat.net/projects/codel/wiki/) și [RFC 8290](https://www.rfc-editor.org/rfc/rfc8290): bază tehnică pentru managementul cozilor; confirmă că fq_codel este un mecanism standard, nu un „gaming tweak” misterios.
+- [PaperMC: tuning Velocity](https://docs.papermc.io/velocity/tuning/): folosește natives pe Linux x86_64/aarch64, resurse JVM adecvate și recomandările proiectului pentru proxy. Nu promite scăderea RTT-ului de rețea.
+- [PaperMC: configurația Velocity](https://docs.papermc.io/velocity/configuration/): pragul de compresie implicit este 256 B; documentează TCP Fast Open și opțiunile proxy. TCP Fast Open privește în principal inițierea conexiunilor și nu scade în mod normal pingul după conectare.
+- [YouHaveTrouble/minecraft-optimization](https://github.com/YouHaveTrouble/minecraft-optimization): ghid comunitar activ cu explicația setării `network-compression-threshold` (256 ca punct de pornire) și compromis CPU/bandă; view/simulation distance afectează chunk-urile și munca serverului, nu distanța geografică.
+- [MTR, implementarea upstream](https://github.com/traviscross/mtr): unește ping și traceroute și avertizează că pierderea la routerele intermediare poate fi doar rate limiting ICMP.
+- [IRTT](https://github.com/heistp/irtt): măsoară RTT, jitter, pierdere și out-of-order via UDP; necesită un server IRTT la ambele capete și nu trebuie confundat cu măsurarea unei conexiuni Minecraft TCP.
+- [Flent](https://github.com/tohojo/flent): util pentru teste bufferbloat combinate, dar generează trafic și trebuie rulat controlat, nu în timpul producției fără acord.
+
+### B. Reddit / rețele sociale — utile ca indicii, nu ca probă
+
+- [Reddit r/admincraft: „Don't use bbr congestion control…”](https://www.reddit.com/r/admincraft/comments/1e10m6f/dont_use_bbr_congestion_control_for_your/): un administrator spune că BBR i-a încetinit încărcarea chunk-urilor peste WAN și că revenirea la CUBIC a ajutat. Autorul însuși spune că nu a făcut analiza Wireshark. **Anecdotă cu mecanism plauzibil, dar slabă ca dovadă; candidat pentru A/B, nu bază suficientă pentru rollback automat.**
+- [Reddit r/admincraft: spike-uri de ping](https://www.reddit.com/r/admincraft/comments/1dgt7ia/ping_spikes_on_server/): recomandările din thread discută Spark, TPS, hardware și faptul că problema poate fi pe conexiunea jucătorului; comentariile sunt experiențe personale, nu benchmark controlat.
+- [Reddit r/admincraft: testare capacitate de rețea](https://www.reddit.com/r/admincraft/comments/1p9c9ux/how_do_you_actually_test_a_minecraft_servers/): participanții subliniază limitele simulării fără jucători reali și necesitatea testării rutei/player experience; opinii comunitare.
+- [YouTube — clip TCP Optimizer / „network adapter latency”](https://m.youtube.com/watch?pp=0gcJCccJAYcqIYzv&v=rfIqPHPuOUs): folosește sfaturi de tip dezactivare opțiuni adaptor și software de tuning. **Nu e probă că registry tweaks reduc RTT; nu recomand aplicarea în masă.** Un video demonstrativ CAKE/SQM poate ilustra configurația, dar măsurarea înainte/după pe conexiunea proprie contează mai mult decât creatorul.
+- Nu am găsit în această căutare o bază verificabilă suficientă pentru trucurile de pe TikTok/X; nu le ridic la nivel de recomandări doar pentru că sunt virale.
+
+### C. Hype / risc ridicat / nu aplica fără măsurare
+
+- **„Schimbă DNS la 1.1.1.1 și scade pingul de joc”** — fals pentru conexiunea deja deschisă; DNS rezolvă nume la început. Poate ajuta doar lookup-uri lente, unele servicii bazate pe DNS/CDN sau conectarea inițială.
+- **„Gaming VPN scade pingul garantat”** — marketing. VPN-ul poate evita un peering prost într-un caz particular, dar de regulă adaugă hopuri/overhead. Singurul verdict acceptabil este A/B în aceeași perioadă și aceeași sesiune; renunță dacă mediană/coadă/jitter se înrăutățesc.
+- **Scripturi one-click de sysctl, registry, `netsh`, debloat, dezactivare TSO/GSO/GRO, interrupt moderation la zero, bufferuri enorme sau backlog arbitrar** — risc de efecte adverse, multe sfaturi sunt copiate între router, client și server fără a distinge rolul. Nu dezactiva offloads ori mitigări de securitate ca „optimizare gaming”.
+- **DSCP EF / prioritizare „gaming”** — nu obligă ISP-urile și routerele intermediare să prioritizeze; unele rețele rescriu sau ignoră DSCP. Poate fi util numai într-o rețea administrată cap-coadă.
+- **TCP Fast Open, keepalive, TCP_NODELAY ca leac pentru ping** — pot schimba handshake/buffering în implementări anume; nu schimbă distanța/ruta și nu justifică modificări de proxy fără măsurare și testare compatibilitate.
+- **„Mai mult RAM”, Aikar flags universale sau schimbări mari de view-distance = ping mai mic** — pot ajuta tick/GC/chunk load când profilul arată acele probleme; nu vindecă un RTT de traseu. Orice ajustare a distanțelor schimbă gameplay-ul și trebuie aprobată/testată.
+- **Flent/iperf/Netperf cu saturare, pachete UDP la debit mare, stress/flood test** — nu le rula către IP-uri fără autorizare/ferestre și limite. Pentru test bufferbloat-ul jucătorului folosește testul pe propria conexiune și oprește traficul imediat după.
+
+## Surse GitHub identificate, dar nu recomandate ca remedii automate
+
+- [nettune](https://github.com/jtsang4/nettune): proiect de diagnostic/tuning BBR/FQ/SQM; profilurile sale sunt ipoteze de test, nu valori magice.
+- [bufferbloat-lab](https://github.com/filip-lebiecki/bufferbloat-lab): laborator reproducibil CAKE și teste; util pentru învățare, nu instrucțiune să aplici un rate fix pe VPS.
+- [NetLanes](https://github.com/Niix-Dan/NetLanes): proiect experimental multi-lane TCP pentru modpack-uri. Nu e un plugin transparent de client/server existent în configurația de față și chiar documentația proiectului semnalează probleme de compatibilitate cu proxy; **nu instala pe producție**.
+- [Minekube Connect](https://github.com/minekube/connect): serviciu edge/tunnel de proxying. Poate schimba traseul numai dacă se adoptă arhitectura/serviciul și endpoint-ul potrivit; produsul nu e o setare locală și nu există rezultat măsurat pentru ruta acestui server. Nu migra fără test comparativ și verificare de compatibilitate.
+- [PaperMC/Paper](https://github.com/PaperMC/Paper) și [spark](https://github.com/lucko/spark): upstream matur pentru server și profilare. Folosește Spark pentru diagnosticul CPU/tick/Netty când simptomele apar; profilarea nu este optimizare automată și nu dovedește cauza pingului de rețea.
+
+## Ce nu este încă demonstrat
+
+Nu avem o probă cu un jucător din România conectat în intervalul auditului, test MTR client-side, test bufferbloat al routerului de acasă, măsurătoare în mai multe ISP-uri românești sau A/B BBR/CUBIC. Nu se poate concluziona din testul de 10 secunde fără drops că traseul extern e curat. Nici nu se poate promite „cel mai stabil net din România” din schimbări pe un singur VPS: rezultatul depinde de ISP-ul și routerul fiecărui jucător, peering, congestie și locația serverului.

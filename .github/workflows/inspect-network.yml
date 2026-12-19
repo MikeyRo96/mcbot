@@ -1774,7 +1774,7 @@ jobs:
               print("OneBlock restart issued; checking Paper startup and EconomyShopGUI load.",flush=True)
               ready,latest=boot_ok_after(old_started,len(old_starts),True)
               if not ready:
-                  errors=[x.strip() for x in latest.splitlines() if re.search(r"EconomyShopGUI|Could not find and open menu|Done \\(.*For help, type",x,re.I)]
+                  errors=[x.strip() for x in latest.splitlines() if re.search(r"EconomyShopGUI|Could not find and open menu|Done \(.*For help, type",x,re.I)]
                   raise RuntimeError("OneBlock boot or EconomyShopGUI enable could not be verified"+(": "+" | ".join(errors[-8:]) if errors else "; startup log check timed out"))
               if re.search(r"Could not find and open menu",latest,re.I): raise RuntimeError("Latest boot log contains unresolved DeluxeMenus target errors")
               report=["Corrected 9 stale DeluxeMenus menu IDs to registered menu IDs; static link validation now passes.","Corrected three EconomyShopGUI transaction actions/types to CONFIRM_TRANSACTION / CONFIRM.",f"Backup of every changed file: {backup_dir}","OneBlock restarted normally; a new Paper Done line and EconomyShopGUI enable were verified.","No maintenance mode or whitelist was applied."]

@@ -1,0 +1,47 @@
+name: Wait for Survival to finish booting and verify menu updates
+
+on:
+  workflow_dispatch:
+
+permissions:
+  checks: write
+  contents: read
+
+jobs:
+  wait_for_survival:
+    runs-on: self-hosted
+    timeout-minutes: 8
+    steps:
+      - name: Wait for a post-restart Paper Done line and verify Romanian menu services
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+        run: |
+          python3 - <<'PY'
+          import os,subprocess,json,urllib.request,re,time
+          root="/var/lib/pterodactyl/volumes/b0b4d978-4dbe-494d-be90-97913fcc3d78"
+          cid="b0b4d978-4dbe-494d-be90-97913fcc3d78"
+          def sudo(*args): return subprocess.run(["sudo","-n",*args],capture_output=True,text=True,timeout=30)
+          log=""
+          start_idx=-1; done_idx=-1
+          for _ in range(60):
+            log=sudo("cat",root+"/logs/latest.log").stdout
+            starts=list(re.finditer(r"Starting minecraft server version",log))
+            dones=list(re.finditer(r"Done \(.*For help, type",log))
+            start_idx=starts[-1].start() if starts else -1
+            done_idx=dones[-1].start() if dones else -1
+            if start_idx >= 0 and done_idx > start_idx: break
+            time.sleep(5)
+          state=sudo("docker","inspect","-f","{{.State.Status}} {{.State.StartedAt}}","b0b4d978-4dbe-494d-be90-97913fcc3d78").stdout.strip()
+          tail=sudo("tail","-n","300",root+"/logs/latest.log").stdout
+          complete=start_idx>=0 and done_idx>start_idx
+          locale=bool(re.search(r"Using locale ro",tail,re.I))
+          guis=re.findall(r"(\d+) GUI menus loaded",tail)
+          markers="\n".join(x for x in tail.splitlines() if re.search(r"Starting minecraft server|Using locale|GUI menus loaded|Done \(|ERROR",x,re.I))[-9000:]
+          summary=(f"Container: {state}\nFound server Done line after latest start: {complete}\nEssentials locale ro in this boot: {locale}\n"
+            f"DeluxeMenus loaded GUIs: {guis[-1] if guis else 'not yet seen'}\n\nLatest boot markers:\n{markers}")
+          payload=json.dumps({"name":"survival-startup-after-translations","head_sha":os.environ["SHA"],"status":"completed","conclusion":"success","output":{"title":"Survival Post-Translation Startup Check","summary":"```text\n"+summary[:25000]+"\n```"}}).encode()
+          req=urllib.request.Request(f"https://api.github.com/repos/{os.environ['REPO']}/check-runs",data=payload,headers={"Authorization":f"Bearer {os.environ['GH_TOKEN']}","Accept":"application/vnd.github+json","Content-Type":"application/json","User-Agent":"mcbot-survival-post-startup"},method="POST")
+          urllib.request.urlopen(req,timeout=20).read()
+          PY

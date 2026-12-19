@@ -175,7 +175,8 @@ jobs:
                   for i,key,m,indent in candidates:
                       if indent==child_indent:
                           value="true" if key=="enabled" else "1440"
-                          raw[i]=m.group(1)+key+m.group(3)+value+m.group(5)
+                          line_ending="\r\n" if raw[i].endswith("\r\n") else "\n" if raw[i].endswith("\n") else ""
+                          raw[i]=m.group(1)+key+m.group(3)+value+m.group(5)+line_ending
                           found[key]+=1
               if found!={"enabled":1,"timeout":1}: raise RuntimeError(f"Expected one session enabled and timeout setting at child indent {child_indent}; found {found}")
               updated="".join(raw)

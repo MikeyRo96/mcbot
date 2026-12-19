@@ -2719,7 +2719,7 @@ jobs:
                   command += " server=survival"
               response = send_command(command)
               check = send_command(f"lp user {player} permission check {permission}" + (" server=survival" if not local_storage else ""))
-              equip = send_command(f"execute as {player} unless data entity @s Inventory[{{Slot:103b}}] run item replace entity @s armor.head with minecraft:end_rod")
+              equip = send_command(f"execute as {player} run essentials:hat")
               head_check = send_command(f"data get entity {player} Inventory[{{Slot:103b}}]")
               current = sudo("docker", "inspect", "-f", "{{.State.Status}} {{.State.StartedAt}}", cid)
               same_process = bool(current and current.returncode == 0 and current.stdout.strip() == "running " + old_started)

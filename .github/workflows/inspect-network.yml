@@ -1767,7 +1767,7 @@ jobs:
                       if not config or config.returncode: continue
                       safe=[]
                       for i,line in enumerate(config.stdout.splitlines(),1):
-                          if re.search(r"^\s*(?:maxRegPerIp|maxLoginPerIp|maxRegPerUser|ForceSingleSession|white-list|whitelist|max-players|online-mode|enforce-secure-profile)\s*[:=]",line,re.I):
+                          if re.search(r"^\s*(?:maxRegPerIp|maxLoginPerIp|maxRegPerUser|ForceSingleSession|white-list|whitelist|max-players|online-mode|enforce-secure-profile|enable-rcon)\s*[:=]",line,re.I):
                               safe.append(f"{i}: {line.strip()[:200]}")
                       if safe: report.append(f"Safe access settings from {rel}:\n"+"\n".join(safe[:30]))
               if name in ("Lobby","Velocity"):
@@ -1776,8 +1776,15 @@ jobs:
                   report.append("Config file paths containing maintenance/whitelist/registration keywords (values omitted): "+(", ".join(os.path.relpath(x,root) for x in paths[:40]) if paths else "none found"))
               log=run("tail","-n","2500",root+"/logs/latest.log")
               if log and log.returncode==0:
-                  counts={label:sum(bool(re.search(pattern,line,re.I)) for line in log.stdout.splitlines()) for label,pattern in categories.items()}
+                  log_lines=log.stdout.splitlines()
+                  counts={label:sum(bool(re.search(pattern,line,re.I)) for line in log_lines) for label,pattern in categories.items()}
                   report.append("Recent log clue counts (message contents and player identifiers omitted): "+json.dumps(counts,ensure_ascii=False,sort_keys=True))
+                  sources=set()
+                  for line in log_lines:
+                      if any(re.search(pattern,line,re.I) for pattern in categories.values()):
+                          for token in re.findall(r"\[([A-Za-z][A-Za-z0-9_.-]{1,60})\]",line):
+                              if re.search(r"AuthMe|Velocity|Maintenance|Whitelist|Login|Chat|Protocol|Via",token,re.I): sources.add(token)
+                  if name in ("Lobby","Velocity"): report.append("Logger/component names on matching lines only: "+(", ".join(sorted(sources)) if sources else "not present in the recent log tail"))
                   if name in ("Lobby","Velocity"):
                       startup=[line.strip() for line in log.stdout.splitlines() if re.search(r"Starting minecraft server|Done \(.*For help, type|This server is running|Listening on|Enabled.*(?:AuthMe|BloomAuth)|Could not register alias",line,re.I)]
                       report.append("Recent boot/listener/auth markers (no player/chat lines):\n"+"\n".join(startup[-18:]) if startup else "Recent boot/listener/auth markers: none found")

@@ -831,7 +831,7 @@ jobs:
                       st=sudo("docker","inspect","-f","{{.State.Status}}",data["container"])
                       log=sudo("cat",root+"/logs/latest.log").stdout
                       starts=list(re.finditer(r"Starting minecraft server version",log))
-                      dones=list(re.finditer(r"Done \\(.*For help, type",log))
+                      dones=list(re.finditer(r"Done \(.*For help, type",log))
                       if st.returncode==0 and st.stdout.strip()=="running" and starts and dones and dones[-1].start()>starts[-1].start():
                           ready=True; break
                       time.sleep(2)

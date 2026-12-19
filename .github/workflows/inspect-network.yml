@@ -73,6 +73,11 @@ on:
         required: false
         type: boolean
         default: false
+      disable_authme_account_display:
+        description: Back up and hide AuthMe's IP-based account association message on Lobby without restarting
+        required: false
+        type: boolean
+        default: false
       audit_lobby_access_chat:
         description: Read-only audit of Lobby registration, maintenance/whitelist, and chat disconnect causes
         required: false
@@ -1429,7 +1434,7 @@ jobs:
                       if fields and fields[0].isdigit():
                           java_pids[name] = int(fields[0])
                           status = run(["sudo", "-n", "bash", "-lc", f"grep -E '^(Name|State|Threads|VmRSS|VmSwap|voluntary_ctxt_switches|nonvoluntary_ctxt_switches):' /proc/{fields[0]}/status; cat /proc/{fields[0]}/schedstat 2>/dev/null"])
-                          prop_code="import sys; a=open(sys.argv[1],'rb').read().split(b'\\0'); print('\\n'.join(x.decode(errors='replace') for x in a if x.startswith(b'-Dspark.backgroundProfiler')))"
+                          prop_code="import sys; a=open(sys.argv[1],'rb').read().split(b'\0'); print('\n'.join(x.decode(errors='replace') for x in a if x.startswith(b'-Dspark.backgroundProfiler')))"
                           prop=run(["sudo","-n","python3","-c",prop_code,f"/proc/{fields[0]}/cmdline"])
                           if prop and prop.stdout.strip(): report.append("Spark JVM property override: "+prop.stdout.strip())
                           if status and status.returncode == 0:
@@ -1483,7 +1488,7 @@ jobs:
                   report.append("Spark config: neither known config.json path exists")
               if latest and latest.returncode == 0:
                   spark_markers = [line for line in latest.stdout.splitlines() if re.search(r"spark.*(background profiler|tick monitoring)|starting background profiler", line, re.I)]
-                  report.append("Spark startup/monitor markers:\\n" + ("\\n".join(spark_markers[-8:]) if spark_markers else "none in latest.log tail"))
+                  report.append("Spark startup/monitor markers:\n" + ("\n".join(spark_markers[-8:]) if spark_markers else "none in latest.log tail"))
 
           if java_pids:
               collector = r'''import json,os,sys,re
@@ -1605,15 +1610,15 @@ jobs:
                   for line in log.stdout.splitlines():
                       if re.search(r"(ERROR|WARN|Exception|failed|could not|invalid|unknown command)",line,re.I) and re.search(r"(DeluxeMenus|Koth|KOTH|menu|GUI|LuckPerms)",line,re.I):
                           if re.search(r"player|uuid|address|password|token|issued server command|Async Chat Thread|Not Secure|➠|permissions lag notice|Getting group for",line,re.I): continue
-                          line=re.sub(r"\\b(?:\\d{1,3}\\.){3}\\d{1,3}\\b","[ip-redacted]",line)
+                          line=re.sub(r"\b(?:\d{1,3}\.){3}\d{1,3}\b","[ip-redacted]",line)
                           relevant.append(line[:350])
                   report.append("Recent menu/plugin warning/error lines (filtered):\n"+("\n".join(relevant[-20:]) if relevant else "none found"))
                   markers=[line[:350] for line in log.stdout.splitlines() if re.search(r"Starting minecraft server version|Done \(.*For help, type|Stopping server|Failed to start|Error occurred while enabling|Exception|Could not register alias|Could not find and open menu",line,re.I) and not re.search(r"player|uuid|address|password|token|issued server command|Async Chat Thread|Not Secure|➠",line,re.I)]
                   report.append("Recent startup markers (filtered):\n"+("\n".join(markers[-30:]) if markers else "none found"))
-              jars=run("find",root+"/plugins","-maxdepth","1","-type","f","-iname","*.jar","-printf","%f\\n")
+              jars=run("find",root+"/plugins","-maxdepth","1","-type","f","-iname","*.jar","-printf","%f\n")
               matched=[x for x in jars.stdout.splitlines() if re.search(r"deluxemenus|koth|chest|menu|luckperms|placeholderapi|vault",x,re.I)] if jars and jars.returncode==0 else []
               report.append("Relevant plugin jars: "+(", ".join(matched[:40]) if matched else "none found/unavailable"))
-              menus=run("find",root+"/plugins/DeluxeMenus","-maxdepth","3","-type","f","-iname","*.yml","-printf","%P\\n")
+              menus=run("find",root+"/plugins/DeluxeMenus","-maxdepth","3","-type","f","-iname","*.yml","-printf","%P\n")
               files=menus.stdout.splitlines() if menus and menus.returncode==0 else []
               report.append(f"DeluxeMenus YAML files: {len(files)}; names: "+(", ".join(files[:100]) if files else "none found"))
               for rel in ("plugins/DeluxeMenus/gui_menus","plugins/DeluxeMenus/menus"):
@@ -1641,7 +1646,7 @@ jobs:
                               elif in_commands and row and not row[0].isspace(): break
                               if in_commands and re.search(r"^(commands:|  (?:dm|deluxemenus):|    (?:description|usage|aliases):|      - )",row): selected.append(row[:250])
                           report.append("DeluxeMenus command declaration (plugin.yml):\n"+("\n".join(selected[:40]) if selected else "command declaration unavailable"))
-                  plugin_listing=run("find",root+"/plugins","-maxdepth","1","-type","f","-iname","*.jar","-printf","%p\\n")
+                  plugin_listing=run("find",root+"/plugins","-maxdepth","1","-type","f","-iname","*.jar","-printf","%p\n")
                   command_descriptors=[]
                   for jar in (plugin_listing.stdout.splitlines() if plugin_listing and plugin_listing.returncode==0 else []):
                       if not re.search(r"chat|color|quest",os.path.basename(jar),re.I): continue
@@ -1704,7 +1709,7 @@ jobs:
                       else: menu_command_config.append(menu_name+": menu file unavailable")
                   report.append("DeluxeMenus command settings for target menus: "+" | ".join(menu_command_config))
                   refs=[]
-                  menu_files=run("find",menu_root,"-type","f","-iname","*.yml","-printf","%p\\n")
+                  menu_files=run("find",menu_root,"-type","f","-iname","*.yml","-printf","%p\n")
                   for path in (menu_files.stdout.splitlines() if menu_files and menu_files.returncode==0 else []):
                       loaded=run("cat",path)
                       if not loaded or loaded.returncode: continue
@@ -1737,6 +1742,85 @@ jobs:
           payload=json.dumps({"name":"server-menu-health-audit","head_sha":os.environ["SHA"],"status":"completed","conclusion":"success","output":{"title":"Survival / OneBlock Menu Health Audit (Read Only)","summary":"```text\n"+summary[:25000]+"\n```"}}).encode()
           req=urllib.request.Request(f"https://api.github.com/repos/{os.environ['REPO']}/check-runs",data=payload,headers={"Authorization":f"Bearer {os.environ['GH_TOKEN']}","Accept":"application/vnd.github+json","Content-Type":"application/json","User-Agent":"mcbot-menu-health-audit"},method="POST")
           urllib.request.urlopen(req,timeout=20).read()
+          PY
+
+  disable_authme_account_display:
+    if: ${{ inputs.disable_authme_account_display == true }}
+    runs-on: self-hosted
+    timeout-minutes: 5
+    steps:
+      - name: Back up and disable AuthMe IP-based account list on Lobby without restart
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+        run: |
+          python3 - <<'PY'
+          import os,subprocess,json,urllib.request,re,time,signal,datetime
+          cid="df7b528b-6e27-4f9a-86be-d9fc813b7a81"
+          root=f"/var/lib/pterodactyl/volumes/{cid}"
+          config_path=root+"/plugins/AuthMe/config.yml"
+          backup=""; changed=False; report=[]; conclusion="failure"
+          def sudo(*args,input=None,timeout=20):
+              return subprocess.run(["sudo","-n",*args],input=input,capture_output=True,text=True,timeout=timeout)
+          def console_reload():
+              proc=None
+              try:
+                  proc=subprocess.Popen(["sudo","-n","docker","attach","--sig-proxy=false",cid],stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,start_new_session=True)
+                  proc.stdin.write(b"authme reload\n"); proc.stdin.flush()
+                  time.sleep(5)
+                  os.killpg(proc.pid,signal.SIGTERM)
+                  output,_=proc.communicate(timeout=3)
+                  text=re.sub(r"\x1b\[[0-9;]*m","",output.decode("utf-8","replace"))
+                  return bool(re.search(r"configuration and database have been reloaded correctly|reincarcat[^\n]{0,80}corect|reîncărcat[^\n]{0,80}corect",text,re.I))
+              except Exception:
+                  if proc is not None:
+                      try: os.killpg(proc.pid,signal.SIGKILL)
+                      except Exception: pass
+                  return False
+          try:
+              state=sudo("docker","inspect","-f","{{.State.Status}} {{.State.StartedAt}}",cid)
+              if state.returncode or not state.stdout.strip().startswith("running "): raise RuntimeError("Lobby is not running; no files changed")
+              old_started=state.stdout.strip().split(" ",1)[1]
+              read=sudo("cat",config_path)
+              if read.returncode: raise RuntimeError("AuthMe config not readable; no files changed")
+              original=read.stdout
+              enabled=list(re.finditer(r"(?m)^(\s*displayOtherAccounts\s*:\s*)true(\s*(?:#.*)?)$",original,re.I))
+              disabled=list(re.finditer(r"(?m)^\s*displayOtherAccounts\s*:\s*false\s*(?:#.*)?$",original,re.I))
+              if len(enabled)==1 and not disabled:
+                  updated=re.sub(r"(?m)^(\s*displayOtherAccounts\s*:\s*)true(\s*(?:#.*)?)$",r"\g<1>false\g<2>",original,count=1,flags=re.I)
+                  stamp=datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%d-%H%M%S")
+                  backup=f"/var/lib/pterodactyl/backups/authme-hide-account-list-{stamp}/AuthMe-config.yml"
+                  if sudo("mkdir","-p",os.path.dirname(backup)).returncode or sudo("cp","-a",config_path,backup).returncode: raise RuntimeError("Could not make AuthMe backup; no files changed")
+                  write=sudo("tee",config_path,input=updated)
+                  verify=sudo("cat",config_path)
+                  if write.returncode or verify.returncode or verify.stdout!=updated: raise RuntimeError("Could not verify AuthMe config write")
+                  changed=True
+              elif len(disabled)==1 and not enabled:
+                  report.append("AuthMe displayOtherAccounts is already false on disk.")
+              else:
+                  raise RuntimeError(f"Expected exactly one displayOtherAccounts true/false key; true={len(enabled)}, false={len(disabled)}; no files changed")
+              if backup: report.append("Backup: "+backup)
+              reloaded=console_reload()
+              current=sudo("docker","inspect","-f","{{.State.Status}} {{.State.StartedAt}}",cid)
+              same_process=bool(current and current.returncode==0 and current.stdout.strip()=="running "+old_started)
+              verify=sudo("cat",config_path)
+              file_off=bool(verify and verify.returncode==0 and re.search(r"(?m)^\s*displayOtherAccounts\s*:\s*false\s*(?:#.*)?$",verify.stdout,re.I))
+              if not file_off: raise RuntimeError("AuthMe display setting read-back failed")
+              report.append("AuthMe setting: displayOtherAccounts=false (player-facing IP account list hidden in config).")
+              report.append("AuthMe live reload: "+("confirmed" if reloaded else "not confirmed by Lobby console; file change is saved and will apply on the next successful AuthMe reload/restart"))
+              report.append("Lobby process unchanged: "+("yes" if same_process else "no/unverified"))
+              report.append("No Lobby restart or player kick was issued; Survival was not touched.")
+              conclusion="success"
+          except Exception as exc:
+              report.append(f"ERROR: {type(exc).__name__}: {exc}")
+              if backup: report.append("Backup: "+backup)
+              if changed: report.append("The saved config change was retained; no restart was issued.")
+          summary="\n".join(report)
+          payload=json.dumps({"name":"disable-authme-account-display","head_sha":os.environ["SHA"],"status":"completed","conclusion":conclusion,"output":{"title":"Lobby AuthMe Account Display","summary":"```text\n"+summary[:12000]+"\n```"}}).encode()
+          req=urllib.request.Request(f"https://api.github.com/repos/{os.environ['REPO']}/check-runs",data=payload,headers={"Authorization":f"Bearer {os.environ['GH_TOKEN']}","Accept":"application/vnd.github+json","Content-Type":"application/json","User-Agent":"mcbot-disable-authme-account-display"},method="POST")
+          urllib.request.urlopen(req,timeout=20).read()
+          if conclusion!="success": raise SystemExit(1)
           PY
 
   fix_lobby_registration_limit:

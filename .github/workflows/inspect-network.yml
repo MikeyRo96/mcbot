@@ -1911,6 +1911,11 @@ jobs:
                       if paper_fields: break
                   if paper_fields:
                       v_secret=secret.group(1) if velocity and velocity.returncode==0 and secret else ""
+                      if not v_secret and velocity and velocity.returncode==0 and secret_file and secret_file.group(1):
+                          secret_path=os.path.normpath(os.path.join(proxy_root,secret_file.group(1)))
+                          if secret_path.startswith(proxy_root+os.sep):
+                              secret_read=run("cat",secret_path)
+                              if secret_read and secret_read.returncode==0: v_secret=secret_read.stdout.strip()
                       p_secret=paper_fields.get("proxies.velocity.secret","")
                       match="yes" if v_secret and p_secret and v_secret==p_secret else ("no" if v_secret and p_secret else "not comparable")
                       report.append("Lobby Paper proxy settings: velocity.enabled="+paper_fields.get("proxies.velocity.enabled","not found")+", velocity.online-mode="+paper_fields.get("proxies.velocity.online-mode","not found")+", bungee-cord.online-mode="+paper_fields.get("proxies.bungee-cord.online-mode","not found")+", proxy-protocol="+paper_fields.get("proxies.proxy-protocol","not found")+"; Paper velocity.secret configured="+("yes" if p_secret else "no")+"; Velocity/Paper forwarding secrets match: "+match)

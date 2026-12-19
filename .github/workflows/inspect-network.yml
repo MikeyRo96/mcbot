@@ -1639,10 +1639,11 @@ jobs:
                               if indent<=gui_indent: gui_indent=None; continue
                               m=re.match(r"^\s{2,}([A-Za-z0-9_-]+)\s*:\s*$",row)
                               if m and indent==gui_indent+2: declared.add(m.group(1))
-                  lp_matches=run("grep","-RhoE","--include=*.yml","--include=*.json","bukkit\.command\.plugins|minecraft\.command\.plugins",root+"/plugins/LuckPerms",root+"/permissions.yml")
-                  lp_nodes=lp_matches.stdout.splitlines() if lp_matches and lp_matches.returncode==0 else []
+                  lp_files=run("grep","-RIlE","--include=*.yml","--include=*.json","bukkit\.command\.plugins|minecraft\.command\.plugins",root+"/plugins/LuckPerms",root+"/permissions.yml")
+                  lp_paths=lp_files.stdout.splitlines() if lp_files and lp_files.returncode==0 else []
+                  lp_categories={"user":sum("/users/" in x for x in lp_paths),"group":sum("/groups/" in x for x in lp_paths),"other local config":sum("/users/" not in x and "/groups/" not in x for x in lp_paths)}
                   lp_storage=run("grep","-nE","^storage-method:",root+"/plugins/LuckPerms/config.yml")
-                  report.append("Explicit plugin-list permission node matches in local LuckPerms/permissions.yml files: "+str(len(lp_nodes)))
+                  report.append("Local LuckPerms files explicitly containing a plugin-list permission node: "+str(lp_categories))
                   report.append("LuckPerms storage-method setting: "+("; ".join(x.strip() for x in lp_storage.stdout.splitlines()[:3]) if lp_storage and lp_storage.returncode==0 else "config unavailable"))
                   report.append("Declared DeluxeMenus IDs: "+(", ".join(sorted(declared)) if declared else "none read"))
                   refs=[]
@@ -1704,7 +1705,7 @@ jobs:
           report=[]; conclusion="failure"; backup_dir=""; backups={}; written=[]; restart_attempted=False
           def sudo(*args,input=None,timeout=30):
               return subprocess.run(["sudo","-n",*args],input=input,capture_output=True,text=True,timeout=timeout)
-          def boot_ok_after(old_started,old_start_count,require_esg):
+          def boot_ok_after(old_started,old_start_line,require_esg):
               for _ in range(80):
                   st=sudo("docker","inspect","-f","{{.State.Status}} {{.State.StartedAt}}",cid)
                   logs=sudo("tail","-n","5000",root+"/logs/latest.log")
@@ -1714,6 +1715,7 @@ jobs:
                       dones=list(re.finditer(r"Done \(.*For help, type",logs.stdout))
                       if state=="running" and started!=old_started and starts and dones and dones[-1].start()>starts[-1].start():
                           latest=logs.stdout[starts[-1].start():]
+                          if not latest.splitlines() or latest.splitlines()[0].strip()==old_start_line: time.sleep(3); continue
                           esg_error=bool(re.search(r"Error occurred while enabling EconomyShopGUI|Failed to load (?:action|item type).*Confirm",latest,re.I))
                           esg_loaded=bool(re.search(r"EconomyShopGUI.*(?:Enabling|Enabled|enabled)|(?:Enabling|Enabled|enabled).*EconomyShopGUI",latest,re.I))
                           if not require_esg or (esg_loaded and not esg_error): return True,latest
@@ -1726,6 +1728,7 @@ jobs:
               old_started=state.stdout.strip().split(" ",1)[1]
               old_log=sudo("tail","-n","5000",root+"/logs/latest.log")
               old_starts=list(re.finditer(r"Starting minecraft server version",old_log.stdout)) if old_log.returncode==0 else []
+              old_start_line=old_log.stdout[old_starts[-1].start():].splitlines()[0].strip() if old_starts else ""
               esg=sudo("cat",esg_path)
               if esg.returncode: raise RuntimeError("EconomyShopGUI config not found; no files changed")
               if esg.stdout.count("action: Confirmă_TRANSACTION")!=3 or esg.stdout.count("type: Confirmă")!=3:
@@ -1800,7 +1803,7 @@ jobs:
               rr=sudo("docker","restart",cid,timeout=180)
               if rr.returncode: raise RuntimeError("OneBlock restart command failed")
               print("OneBlock restart issued; checking Paper startup and EconomyShopGUI load.",flush=True)
-              ready,latest=boot_ok_after(old_started,len(old_starts),True)
+              ready,latest=boot_ok_after(old_started,old_start_line,True)
               if not ready:
                   errors=[x.strip() for x in latest.splitlines() if re.search(r"EconomyShopGUI|Could not find and open menu|Done \(.*For help, type",x,re.I)]
                   raise RuntimeError("OneBlock boot or EconomyShopGUI enable could not be verified"+(": "+" | ".join(errors[-8:]) if errors else "; startup log check timed out"))
@@ -1819,12 +1822,13 @@ jobs:
                       prev=sudo("docker","inspect","-f","{{.State.StartedAt}}",cid)
                       before=prev.stdout.strip() if prev.returncode==0 else ""
                       logs=sudo("tail","-n","5000",root+"/logs/latest.log")
-                      starts=len(re.findall(r"Starting minecraft server version",logs.stdout)) if logs.returncode==0 else 0
+                      starts=list(re.finditer(r"Starting minecraft server version",logs.stdout)) if logs.returncode==0 else []
+                      start_line=logs.stdout[starts[-1].start():].splitlines()[0].strip() if starts else ""
                       rr=sudo("docker","restart",cid,timeout=180)
                       if rr.returncode:
                           report.append("Rollback restart command failed.")
                       else:
-                          restored,_=boot_ok_after(before,starts,False)
+                          restored,_=boot_ok_after(before,start_line,False)
                           report.append("Rollback server boot: "+("verified" if restored else "not verified"))
           summary="\n".join(report)
           payload=json.dumps({"name":"oneblock-menu-config-fix","head_sha":os.environ["SHA"],"status":"completed","conclusion":conclusion,"output":{"title":"OneBlock Menu Config Repair","summary":"```text\n"+summary[:20000]+"\n```"}}).encode()
@@ -1853,7 +1857,7 @@ jobs:
           report=[]; conclusion="failure"
           def sudo(*args,input=None,timeout=30):
               return subprocess.run(["sudo","-n",*args],input=input,capture_output=True,text=True,timeout=timeout)
-          def boot_ok(old_started):
+          def boot_ok(old_started,old_start_line):
               for _ in range(80):
                   state=sudo("docker","inspect","-f","{{.State.Status}} {{.State.StartedAt}}",cid)
                   logs=sudo("tail","-n","5000",root+"/logs/latest.log")
@@ -1863,6 +1867,7 @@ jobs:
                       dones=list(re.finditer(r"Done \(.*For help, type",logs.stdout))
                       if current=="running" and started!=old_started and starts and dones and dones[-1].start()>starts[-1].start():
                           latest=logs.stdout[starts[-1].start():]
+                          if not latest.splitlines() or latest.splitlines()[0].strip()==old_start_line: time.sleep(3); continue
                           bad=bool(re.search(r"Could not register alias (?:quests|chatcolor)|Error occurred while enabling DeluxeMenus",latest,re.I))
                           return not bad,latest
                   time.sleep(3)
@@ -1871,6 +1876,9 @@ jobs:
               state=sudo("docker","inspect","-f","{{.State.Status}} {{.State.StartedAt}}",cid)
               if state.returncode or not state.stdout.strip().startswith("running "): raise RuntimeError("OneBlock is not running; no files changed")
               old_started=state.stdout.strip().split(" ",1)[1]
+              old_log=sudo("tail","-n","5000",root+"/logs/latest.log")
+              old_starts=list(re.finditer(r"Starting minecraft server version",old_log.stdout)) if old_log.returncode==0 else []
+              old_start_line=old_log.stdout[old_starts[-1].start():].splitlines()[0].strip() if old_starts else ""
               read=sudo("cat",path)
               if read.returncode: raise RuntimeError("commands.yml unavailable; no files changed")
               original=read.stdout
@@ -1896,7 +1904,7 @@ jobs:
               rr=sudo("docker","restart",cid,timeout=180)
               if rr.returncode: raise RuntimeError("OneBlock restart command failed")
               print("OneBlock restart issued; verifying new Paper boot and alias registration.",flush=True)
-              ready,latest=boot_ok(old_started)
+              ready,latest=boot_ok(old_started,old_start_line)
               if not ready:
                   problems=[x.strip() for x in latest.splitlines() if re.search(r"Could not register alias (?:quests|chatcolor)|DeluxeMenus|Done \(.*For help, type",x,re.I)]
                   raise RuntimeError("OneBlock boot or alias registration could not be verified"+(": "+" | ".join(problems[-8:]) if problems else "; startup log check timed out"))
@@ -1911,8 +1919,11 @@ jobs:
                   if restore.returncode==0 and restart_attempted:
                       current=sudo("docker","inspect","-f","{{.State.StartedAt}}",cid)
                       before=current.stdout.strip() if current.returncode==0 else ""
+                      logs=sudo("tail","-n","5000",root+"/logs/latest.log")
+                      starts=list(re.finditer(r"Starting minecraft server version",logs.stdout)) if logs.returncode==0 else []
+                      start_line=logs.stdout[starts[-1].start():].splitlines()[0].strip() if starts else ""
                       rr=sudo("docker","restart",cid,timeout=180)
-                      restored,_=boot_ok(before) if rr.returncode==0 else (False,"")
+                      restored,_=boot_ok(before,start_line) if rr.returncode==0 else (False,"")
                       report.append("Rollback Paper boot: "+("verified" if restored else "not verified"))
           summary="\n".join(report)
           payload=json.dumps({"name":"oneblock-command-alias-fix","head_sha":os.environ["SHA"],"status":"completed","conclusion":conclusion,"output":{"title":"OneBlock GUI Command Alias Repair","summary":"```text\n"+summary[:12000]+"\n```"}}).encode()

@@ -1677,7 +1677,7 @@ jobs:
           def sudo(*args,input=None,timeout=30):
               return subprocess.run(["sudo","-n",*args],input=input,capture_output=True,text=True,timeout=timeout)
           def boot_ok_after(old_started,old_start_count,require_esg):
-              for _ in range(300):
+              for _ in range(80):
                   st=sudo("docker","inspect","-f","{{.State.Status}} {{.State.StartedAt}}",cid)
                   logs=sudo("tail","-n","5000",root+"/logs/latest.log")
                   if st.returncode==0 and logs.returncode==0:
@@ -1687,8 +1687,9 @@ jobs:
                       if state=="running" and started!=old_started and len(starts)>old_start_count and dones and dones[-1].start()>starts[-1].start():
                           latest=logs.stdout[starts[-1].start():]
                           esg_error=bool(re.search(r"Error occurred while enabling EconomyShopGUI|Failed to load (?:action|item type).*Confirm",latest,re.I))
-                          esg_loaded=bool(re.search(r"EconomyShopGUI.*(?:Enabling|Enabled|enabled)",latest,re.I))
+                          esg_loaded=bool(re.search(r"EconomyShopGUI.*(?:Enabling|Enabled|enabled)|(?:Enabling|Enabled|enabled).*EconomyShopGUI",latest,re.I))
                           if not require_esg or (esg_loaded and not esg_error): return True,latest
+                          if esg_error: return False,latest
                   time.sleep(3)
               return False,""
           try:
@@ -1757,19 +1758,24 @@ jobs:
                   backup=backup_dir+"/"+rel
                   if sudo("cp","-a",path,backup).returncode: raise RuntimeError("Could not back up all files; no files changed")
                   backups[path]=backup
+              print(f"Backed up {len(backups)} files to {backup_dir}; no changes written before all backups completed.",flush=True)
               for path,new_data in to_change.items():
                   result=sudo("tee",path,input=new_data,timeout=20)
                   if result.returncode: raise RuntimeError("Could not write OneBlock menu config")
                   written.append(path)
                   check=sudo("cat",path)
                   if check.returncode or check.stdout!=new_data: raise RuntimeError("Config read-back mismatch")
+              print(f"Updated and read-back verified {len(written)} config files.",flush=True)
               final_esg=sudo("cat",esg_path).stdout
               if final_esg.count("action: CONFIRM_TRANSACTION")!=3 or final_esg.count("type: CONFIRM")!=3: raise RuntimeError("EconomyShopGUI transaction values failed read-back")
               restart_attempted=True
               rr=sudo("docker","restart",cid,timeout=180)
               if rr.returncode: raise RuntimeError("OneBlock restart command failed")
+              print("OneBlock restart issued; checking Paper startup and EconomyShopGUI load.",flush=True)
               ready,latest=boot_ok_after(old_started,len(old_starts),True)
-              if not ready: raise RuntimeError("OneBlock boot or EconomyShopGUI enable could not be verified")
+              if not ready:
+                  errors=[x.strip() for x in latest.splitlines() if re.search(r"EconomyShopGUI|Could not find and open menu|Done \\(.*For help, type",x,re.I)]
+                  raise RuntimeError("OneBlock boot or EconomyShopGUI enable could not be verified"+(": "+" | ".join(errors[-8:]) if errors else "; startup log check timed out"))
               if re.search(r"Could not find and open menu",latest,re.I): raise RuntimeError("Latest boot log contains unresolved DeluxeMenus target errors")
               report=["Corrected 9 stale DeluxeMenus menu IDs to registered menu IDs; static link validation now passes.","Corrected three EconomyShopGUI transaction actions/types to CONFIRM_TRANSACTION / CONFIRM.",f"Backup of every changed file: {backup_dir}","OneBlock restarted normally; a new Paper Done line and EconomyShopGUI enable were verified.","No maintenance mode or whitelist was applied."]
               conclusion="success"

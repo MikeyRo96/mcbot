@@ -181,6 +181,8 @@ jobs:
               if found!={"enabled":1,"timeout":1}: raise RuntimeError(f"Expected one session enabled and timeout setting at child indent {child_indent}; found {found}")
               updated="".join(raw)
               check=updated[start:end]
+              preview=[line.strip() for line in check.splitlines() if re.search(r"\b(enabled|timeout):",line)]
+              log("Session key values before validation",preview)
               if not re.search(r"^\s+enabled:\s*true\s*(?:#.*)?$",check,re.M) or not re.search(r"^\s+timeout:\s*1440\s*(?:#.*)?$",check,re.M):
                   raise RuntimeError("Post-edit validation failed; config not changed")
               write=sudo("tee",config,input=updated)

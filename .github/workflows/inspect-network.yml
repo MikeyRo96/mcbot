@@ -1927,6 +1927,37 @@ jobs:
                           item=re.match(r"^\s*([A-Za-z0-9_-]*(?:bungee|velocity|proxy|forward)[A-Za-z0-9_-]*)\s*:\s*(true|false)\s*$",line,re.I)
                           if item: hook_lines.append(item.group(1)+"="+item.group(2).lower())
                       report.append("AuthMe proxy/forwarding boolean settings: "+(", ".join(hook_lines[:20]) if hook_lines else "none found"))
+                  proxy_ip_result=run("docker","inspect","-f","{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}","f32ad6e8-551b-483d-bcca-fcc3fb593036")
+                  proxy_ip=proxy_ip_result.stdout.strip() if proxy_ip_result and proxy_ip_result.returncode==0 else ""
+                  db_code=r"""
+          import sqlite3,sys,json
+          path,proxy_ip=sys.argv[1:]
+          def qid(value): return '"'+value.replace('"','""')+'"'
+          try:
+              db=sqlite3.connect('file:'+path+'?mode=ro',uri=True,timeout=2)
+              tables=[row[0] for row in db.execute("select name from sqlite_master where type='table'")]
+              result={"tables_found":bool(tables)}
+              for table in tables:
+                  quoted_table=qid(table)
+                  columns={row[1].lower():row[1] for row in db.execute('pragma table_info('+quoted_table+')')}
+                  candidates=[("last_ip",["ip","last_ip","lastip"]),("registration_ip",["regip","registration_ip","registrationip"])]
+                  selected=[(label,next((columns[name] for name in names if name in columns),None)) for label,names in candidates]
+                  if not any(column for _,column in selected): continue
+                  result["account_rows"]=db.execute('select count(*) from '+quoted_table).fetchone()[0]
+                  for label,column in selected:
+                      if not column: continue
+                      ident=qid(column)
+                      query=f"select count({ident}),count(distinct {ident}),coalesce(max(n),0) from (select {ident},count(*) n from {quoted_table} where {ident} is not null and trim({ident}) != '' group by {ident})"
+                      row=db.execute(query).fetchone()
+                      proxy_count=db.execute(f"select count(*) from {quoted_table} where {ident}=?",(proxy_ip,)).fetchone()[0] if proxy_ip else 0
+                      result[label]={"stored":row[0],"distinct_values":row[1],"largest_shared_group":row[2],"matching_proxy_backend_address":proxy_count}
+                  break
+              print(json.dumps(result))
+          except Exception:
+              print("aggregate audit unavailable")
+          """
+                  db_report=run("python3","-c",db_code,root+"/plugins/AuthMe/authme.db",proxy_ip)
+                  report.append("AuthMe stored address aggregates only (no names or IPs shown): "+(db_report.stdout.strip()[:800] if db_report and db_report.returncode==0 else "database audit unavailable"))
               if name in ("Lobby","Velocity"):
                   matches=run("grep","-RIlE","--include=*.yml","--include=*.yaml","--include=*.toml","--include=*.properties","--include=*.json","maintenance|mentenan|whitelist|maxRegPerIp",root+"/plugins",root+"/velocity.toml",root+"/server.properties")
                   paths=matches.stdout.splitlines() if matches and matches.returncode==0 else []

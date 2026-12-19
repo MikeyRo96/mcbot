@@ -1970,6 +1970,25 @@ jobs:
           """
               chat_refs=run("python3","-c",chat_scan_code,*[root+"/plugins/"+x for x in jar_names],timeout=30)
               report.append("Plugin classes referencing chat-event/message APIs (candidate list, not proof): "+(chat_refs.stdout.strip()[:4000] if chat_refs and chat_refs.returncode==0 else "scan unavailable"))
+              if name=="Velocity":
+                  sv_configs=run("find",root+"/plugins","-maxdepth","4","-type","f","-iname","*.yml","-print")
+                  sv_paths=[p for p in sv_configs.stdout.splitlines() if "sayanvanish" in p.lower()] if sv_configs and sv_configs.returncode==0 else []
+                  sv_flags=[]
+                  for path in sv_paths:
+                      raw=run("cat",path)
+                      if not raw or raw.returncode: continue
+                      lines=raw.stdout.splitlines()
+                      for i,line in enumerate(lines):
+                          if re.search(r"(?i)prevent[_-]?chat\s*:",line):
+                              indent=len(line)-len(line.lstrip())
+                              block=[]
+                              for child in lines[i+1:]:
+                                  if child.strip() and len(child)-len(child.lstrip())<=indent: break
+                                  flag=re.match(r"^\s*enabled\s*:\s*(true|false)\s*$",child,re.I)
+                                  if flag: block.append(flag.group(1).lower())
+                              direct=re.search(r"(?i)prevent[_-]?chat\s*:\s*(true|false)",line)
+                              sv_flags.extend((os.path.basename(path)+"="+(direct.group(1).lower() if direct else ",".join(block) if block else "section-with-no-enabled-flag"),))
+                  report.append("SayanVanish prevent_chat config status (boolean only): "+(", ".join(sv_flags[:10]) if sv_flags else "no matching YAML key/config found; plugin source defaults feature disabled"))
               if name=="Lobby":
                   for rel in ("plugins/AuthMe/config.yml","plugins/BloomAuth/config.yml","server.properties"):
                       config=run("cat",root+"/"+rel)

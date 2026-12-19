@@ -1412,21 +1412,25 @@ jobs:
                   manifest={"backup_dir":backup_dir,"targets":{}}
                   # Preflight all servers and preserve each original JSON before editing any.
                   for name,cid in targets.items():
-                      conf=f"/var/lib/pterodactyl/volumes/{cid}/plugins/spark/config.json"
+                      conf=f"/var/lib/pterodactyl/volumes/{cid}/config/spark/config.json"
                       st=sudo("docker","inspect","-f","{{.State.Status}}",cid)
                       if st.returncode or st.stdout.strip()!="running": raise RuntimeError(f"{name} is not running; no settings changed")
-                      raw=sudo("cat",conf)
-                      if raw.returncode: raise RuntimeError(f"Spark config missing on {name}; no settings changed")
-                      cfg=json.loads(raw.stdout)
+                      existed=sudo("test","-e",conf).returncode==0
+                      raw=sudo("cat",conf) if existed else None
+                      if existed and (not raw or raw.returncode): raise RuntimeError(f"Could not read Paper Spark config on {name}")
+                      cfg=json.loads(raw.stdout) if existed else {}
                       if not isinstance(cfg,dict): raise RuntimeError(f"Spark config on {name} is not a JSON object")
-                      bpath=f"{backup_dir}/{name.lower()}-config.json"
-                      if sudo("cp","-a",conf,bpath).returncode: raise RuntimeError(f"Could not back up {name} Spark config")
-                      manifest["targets"][name]={"container":cid,"config":conf,"backup":bpath}
+                      bpath=f"{backup_dir}/{name.lower()}-config.json" if existed else ""
+                      if existed and sudo("cp","-a",conf,bpath).returncode: raise RuntimeError(f"Could not back up {name} Spark config")
+                      manifest["targets"][name]={"container":cid,"config":conf,"config_existed":existed,"backup":bpath}
                   if sudo("tee",state,input=json.dumps(manifest),timeout=10).returncode: raise RuntimeError("Could not save rollback state")
                   for name,item in manifest["targets"].items():
                       raw=sudo("cat",item["config"])
-                      cfg=json.loads(raw.stdout); previous=cfg.get("backgroundProfiler","<default true>")
+                      cfg=json.loads(raw.stdout) if item["config_existed"] else {}
+                      previous=cfg.get("backgroundProfiler","<default true>")
                       cfg["backgroundProfiler"]=False
+                      parent=os.path.dirname(item["config"])
+                      if sudo("mkdir","-p",parent).returncode: raise RuntimeError(f"Could not create Paper Spark config directory for {name}")
                       written=sudo("tee",item["config"],input=json.dumps(cfg,indent=2,sort_keys=True)+"\n",timeout=15)
                       if written.returncode: raise RuntimeError(f"Could not update {name} Spark config")
                       touched.append(name)
@@ -1454,8 +1458,12 @@ jobs:
                   restored=[]
                   for name,item in manifest.get("targets",{}).items():
                       if name not in targets or item.get("container")!=targets[name]: raise RuntimeError("Unexpected target in rollback metadata")
-                      if item.get("config")!=f"/var/lib/pterodactyl/volumes/{targets[name]}/plugins/spark/config.json" or not item.get("backup","").startswith(base+"/"): raise RuntimeError("Config/backup path failed safety validation")
-                      if sudo("cp","-a",item["backup"],item["config"]).returncode: raise RuntimeError(f"Could not restore {name} config")
+                      if item.get("config")!=f"/var/lib/pterodactyl/volumes/{targets[name]}/config/spark/config.json": raise RuntimeError("Config path failed safety validation")
+                      if item.get("config_existed"):
+                          if not item.get("backup","").startswith(base+"/"): raise RuntimeError("Backup path failed safety validation")
+                          if sudo("cp","-a",item["backup"],item["config"]).returncode: raise RuntimeError(f"Could not restore {name} config")
+                      else:
+                          if sudo("rm","-f",item["config"]).returncode: raise RuntimeError(f"Could not remove generated {name} config")
                       restored.append(name)
                   for name in restored:
                       cid=targets[name]
@@ -1471,7 +1479,8 @@ jobs:
                   # Restore exact original files if an apply failed partway through.
                   for name in touched:
                       item=manifest.get("targets",{}).get(name,{})
-                      if item.get("backup"): sudo("cp","-a",item["backup"],item["config"])
+                      if item.get("config_existed") and item.get("backup"): sudo("cp","-a",item["backup"],item["config"])
+                      elif item.get("config"): sudo("rm","-f",item["config"])
                   for name in restarted: sudo("docker","restart",targets[name],timeout=180)
                   sudo("rm","-f",state)
                   if touched: report.append("Best-effort exact-config rollback attempted")

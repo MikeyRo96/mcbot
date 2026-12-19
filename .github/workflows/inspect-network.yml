@@ -2003,6 +2003,9 @@ jobs:
                   proxy_cid="f32ad6e8-551b-483d-bcca-fcc3fb593036"
                   proxy_jars=run("find",proxy_root,"-maxdepth","1","-type","f","-iname","*velocity*.jar","-printf","%f\n")
                   report.append("Velocity runtime jar filename(s): "+(", ".join(proxy_jars.stdout.splitlines()[:5]) if proxy_jars and proxy_jars.returncode==0 and proxy_jars.stdout.strip() else "not found"))
+                  manifest=run("unzip","-p",proxy_root+"/velocity.jar","META-INF/MANIFEST.MF")
+                  manifest_versions=[line.strip() for line in manifest.stdout.splitlines() if re.search(r"(?i)^(implementation-version|specification-version|build-version|git-commit):",line)] if manifest and manifest.returncode==0 else []
+                  report.append("Velocity jar manifest version markers: "+("; ".join(manifest_versions[:5]) if manifest_versions else "none found"))
                   proxy_top=run("docker","top",proxy_cid,"-eo","args")
                   proxy_versions=[]
                   if proxy_top and proxy_top.returncode==0:

@@ -1244,6 +1244,23 @@ jobs:
                           safe.append(line.strip()[:240])
                   report.append("Selected Paper global performance settings (matching keys only):\n" + ("\n".join(safe[:80]) if safe else "no matching keys"))
 
+              spark_configs = ["plugins/spark/config.json", "config/spark/config.json"]
+              found_spark_config = False
+              for relative in spark_configs:
+                  config = run(["sudo", "-n", "cat", volume + "/" + relative])
+                  if config and config.returncode == 0:
+                      found_spark_config = True
+                      try:
+                          cfg = json.loads(config.stdout)
+                          report.append(f"Spark config {relative}: backgroundProfiler={cfg.get('backgroundProfiler', 'default')}; backgroundProfilerInterval={cfg.get('backgroundProfilerInterval', 'default')}; backgroundProfilerEngine={cfg.get('backgroundProfilerEngine', 'default')}")
+                      except Exception:
+                          report.append(f"Spark config {relative}: present, invalid JSON")
+              if not found_spark_config:
+                  report.append("Spark config: neither known config.json path exists")
+              if latest and latest.returncode == 0:
+                  spark_markers = [line for line in latest.stdout.splitlines() if re.search(r"spark.*(background profiler|tick monitoring)|starting background profiler", line, re.I)]
+                  report.append("Spark startup/monitor markers:\\n" + ("\\n".join(spark_markers[-8:]) if spark_markers else "none in latest.log tail"))
+
           if java_pids:
               collector = r'''import json,os,sys,re
           pids=json.loads(sys.argv[1]); out={}

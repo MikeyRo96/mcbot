@@ -1887,7 +1887,9 @@ jobs:
                   if velocity and velocity.returncode==0:
                       mode=re.search(r"(?m)^\s*player-info-forwarding-mode\s*=\s*['\"]([^'\"]*)",velocity.stdout)
                       secret=re.search(r"(?m)^\s*forwarding-secret\s*=\s*['\"]([^'\"]*)",velocity.stdout)
-                      report.append("Velocity forwarding mode: "+(mode.group(1) if mode else "not found")+"; forwarding secret configured: "+("yes" if secret and secret.group(1) else "no"))
+                      online_mode=re.search(r"(?m)^\s*online-mode\s*=\s*(true|false)",velocity.stdout,re.I)
+                      secret_file=re.search(r"(?m)^\s*forwarding-secret-file\s*=\s*['\"]([^'\"]*)",velocity.stdout)
+                      report.append("Velocity forwarding mode: "+(mode.group(1) if mode else "not found")+"; online-mode="+(online_mode.group(1).lower() if online_mode else "not found")+"; forwarding-secret field="+("nonempty" if secret and secret.group(1) else "empty" if secret else "absent")+"; secret-file reference="+("present" if secret_file and secret_file.group(1) else "absent"))
                   else: report.append("Velocity forwarding config: unavailable")
                   paper_fields={}
                   for rel in ("config/paper-global.yml","paper.yml"):
@@ -1911,7 +1913,7 @@ jobs:
                       v_secret=secret.group(1) if velocity and velocity.returncode==0 and secret else ""
                       p_secret=paper_fields.get("proxies.velocity.secret","")
                       match="yes" if v_secret and p_secret and v_secret==p_secret else ("no" if v_secret and p_secret else "not comparable")
-                      report.append("Lobby Paper proxy settings: velocity.enabled="+paper_fields.get("proxies.velocity.enabled","not found")+", velocity.online-mode="+paper_fields.get("proxies.velocity.online-mode","not found")+", bungee-cord.online-mode="+paper_fields.get("proxies.bungee-cord.online-mode","not found")+", proxy-protocol="+paper_fields.get("proxies.proxy-protocol","not found")+"; Velocity/Paper forwarding secrets match: "+match)
+                      report.append("Lobby Paper proxy settings: velocity.enabled="+paper_fields.get("proxies.velocity.enabled","not found")+", velocity.online-mode="+paper_fields.get("proxies.velocity.online-mode","not found")+", bungee-cord.online-mode="+paper_fields.get("proxies.bungee-cord.online-mode","not found")+", proxy-protocol="+paper_fields.get("proxies.proxy-protocol","not found")+"; Paper velocity.secret configured="+("yes" if p_secret else "no")+"; Velocity/Paper forwarding secrets match: "+match)
                   else: report.append("Lobby Paper proxy settings: no recognized forwarding keys found")
                   authme=run("cat",root+"/plugins/AuthMe/config.yml")
                   if authme and authme.returncode==0:

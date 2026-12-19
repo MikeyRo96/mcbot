@@ -1,0 +1,110 @@
+name: Grant Survival /hat to Tonela
+
+on:
+  workflow_dispatch:
+
+jobs:
+  grant_hat:
+    runs-on: self-hosted
+    timeout-minutes: 4
+    steps:
+      - name: Grant essentials.hat to Tonela on Survival without restarting
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+        run: |
+          python3 - <<'PY'
+          import os, re, json, time, signal, subprocess, urllib.request
+          cid = "b0b4d978-4dbe-494d-be90-97913fcc3d78"
+          root = f"/var/lib/pterodactyl/volumes/{cid}"
+          config = root + "/plugins/LuckPerms/config.yml"
+          player = "Tonela"
+          permission = "essentials.hat"
+          report = []
+          conclusion = "failure"
+
+          def sudo(*args, timeout=20):
+              return subprocess.run(["sudo", "-n", *args], capture_output=True, text=True, timeout=timeout)
+
+          def send_command(text):
+              proc = None
+              try:
+                  proc = subprocess.Popen(["sudo", "-n", "docker", "attach", "--sig-proxy=false", cid],
+                      stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True)
+                  proc.stdin.write(text.encode("utf-8") + b"\n")
+                  proc.stdin.flush()
+                  time.sleep(3)
+                  os.killpg(proc.pid, signal.SIGTERM)
+                  output, _ = proc.communicate(timeout=3)
+                  output = re.sub(r"\x1b\[[0-9;]*m", "", output.decode("utf-8", "replace"))
+                  return output
+              except Exception:
+                  if proc is not None:
+                      try: os.killpg(proc.pid, signal.SIGKILL)
+                      except Exception: pass
+                  return ""
+
+          try:
+              state = sudo("docker", "inspect", "-f", "{{.State.Status}} {{.State.StartedAt}}", cid)
+              if state.returncode or not state.stdout.strip().startswith("running "):
+                  raise RuntimeError("Survival nu este pornit; nu s-a schimbat nimic")
+              old_started = state.stdout.strip().split(" ", 1)[1]
+              stdin_state = sudo("docker", "inspect", "-f", "{{.Config.OpenStdin}} {{.Config.Tty}}", cid)
+              if stdin_state.returncode or stdin_state.stdout.strip() != "true true":
+                  raise RuntimeError("Consola Survival nu este disponibilă; nu s-a schimbat nimic")
+              cfg = sudo("cat", config)
+              if cfg.returncode:
+                  raise RuntimeError("Nu pot citi configurația LuckPerms; nu s-a schimbat nimic")
+              storage_match = re.search(r"(?m)^\s*storage-method\s*:\s*([A-Za-z0-9_-]+)", cfg.stdout)
+              server_match = re.search(r"(?m)^\s*server\s*:\s*['\"]?([A-Za-z0-9_.-]+)", cfg.stdout)
+              storage = storage_match.group(1).lower() if storage_match else "unknown"
+              server_name = server_match.group(1) if server_match else "unknown"
+              local_storage = storage in {"json", "h2", "sqlite", "sqlite3"}
+              if not local_storage and server_name.lower() not in {"survival", "survival1", "survival-server"}:
+                  raise RuntimeError(f"LuckPerms folosește stocare partajată cu context server='{server_name}'; opresc pentru a nu acorda permisiunea pe toată rețeaua")
+              command = f"lp user {player} permission set {permission} true"
+              if not local_storage:
+                  command += " server=survival"
+              response = send_command(command)
+              check = send_command(f"lp user {player} permission check {permission}" + (" server=survival" if not local_storage else ""))
+              current = sudo("docker", "inspect", "-f", "{{.State.Status}} {{.State.StartedAt}}", cid)
+              same_process = bool(current and current.returncode == 0 and current.stdout.strip() == "running " + old_started)
+              response_text = (response + "\n" + check).lower()
+              verified_by_console = permission.lower() in response_text and bool(re.search(r"\b(true|has permission|permission is set|successfully)\b", response_text))
+              verified_by_json = False
+              if storage == "json":
+                  listing = sudo("find", root + "/plugins/LuckPerms", "-type", "f", "-path", "*/users/*.json", "-print")
+                  if listing.returncode == 0:
+                      for path in listing.stdout.splitlines():
+                          data = sudo("cat", path)
+                          if data.returncode: continue
+                          try: doc = json.loads(data.stdout)
+                          except Exception: continue
+                          if str(doc.get("name", "")).lower() != player.lower(): continue
+                          def walk(obj):
+                              if isinstance(obj, dict):
+                                  yield obj
+                                  for value in obj.values(): yield from walk(value)
+                              elif isinstance(obj, list):
+                                  for value in obj: yield from walk(value)
+                          for row in walk(doc):
+                              if row.get("permission") == permission and row.get("value") is True:
+                                  contexts = row.get("contexts", {})
+                                  if local_storage or contexts.get("server") == "survival": verified_by_json = True
+              if not same_process:
+                  raise RuntimeError("Starea procesului Survival s-a schimbat; verificarea a fost oprită")
+              report.append(f"Permisiune cerută: {permission}=true pentru {player}, numai pe Survival.")
+              report.append(f"LuckPerms storage={storage}; server-context={server_name}.")
+              report.append("Verificare persistentă: " + ("confirmată" if verified_by_json else "verificare console: " + ("confirmată" if verified_by_console else "fără răspuns confirmabil")))
+              report.append("Survival a rămas pornit cu același proces; fără restart/deconectări. Alte servere nu au fost modificate.")
+              conclusion = "success" if verified_by_json or verified_by_console else "failure"
+          except Exception as exc:
+              report.append(f"ERROR: {type(exc).__name__}: {exc}")
+          summary = "\n".join(report)
+          payload = json.dumps({"name":"grant-survival-essentials-hat","head_sha":os.environ["SHA"],"status":"completed","conclusion":conclusion,"output":{"title":"Grant /hat to Tonela on Survival","summary":"```text\n"+summary[:10000]+"\n```"}}).encode()
+          req = urllib.request.Request(f"https://api.github.com/repos/{os.environ['REPO']}/check-runs", data=payload,
+              headers={"Authorization":f"Bearer {os.environ['GH_TOKEN']}","Accept":"application/vnd.github+json","Content-Type":"application/json","User-Agent":"mcbot-survival-hat-grant"}, method="POST")
+          urllib.request.urlopen(req, timeout=20).read()
+          if conclusion != "success": raise SystemExit(1)
+          PY

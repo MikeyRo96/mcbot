@@ -18,6 +18,11 @@ on:
         required: false
         type: boolean
         default: false
+      advanced_live_tcp_audit:
+        description: Sample anonymized RTT and retransmission stats from active Velocity players for 30 seconds
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   checks: write
@@ -271,10 +276,10 @@ jobs:
           add("systemd-resolved DNS servers",["resolvectl","dns"])
           add("NetworkManager status",["systemctl","is-active","NetworkManager"])
           add("systemd-networkd status",["systemctl","is-active","systemd-networkd"])
-          add("netplan files",["sudo","find","/etc/netplan","-maxdepth","1","-printf","%y %f\\n"])
-          add("DNS backup files",["sudo","find","/var/lib/pterodactyl/backups/vps-dns-20261219-084718","-maxdepth","1","-printf","%y %f\\n"])
+          add("netplan files",["sudo","find","/etc/netplan","-maxdepth","1","-printf","%y %f\n"])
+          add("DNS backup files",["sudo","find","/var/lib/pterodactyl/backups/vps-dns-20261219-084718","-maxdepth","1","-printf","%y %f\n"])
           rc,network_status,network_err=cmd(["sudo","-n","networkctl","status","eth0","--no-pager"])
-          out.append("## Networkd interface config source\\n"+"\\n".join(line.strip() for line in network_status.splitlines() if re.search(r"Network File|State:|DNS:",line)))
+          out.append("## Networkd interface config source\n"+"\n".join(line.strip() for line in network_status.splitlines() if re.search(r"Network File|State:|DNS:",line)))
           add("TCP congestion settings",["sysctl","net.ipv4.tcp_congestion_control","net.ipv4.tcp_available_congestion_control","net.core.default_qdisc"])
           add("TCP tuning currently active",["sysctl","net.ipv4.tcp_mtu_probing","net.ipv4.tcp_slow_start_after_idle","net.ipv4.tcp_notsent_lowat"])
           add("Queue disciplines and counters",["sudo","-n","tc","-s","qdisc","show"])
@@ -373,6 +378,73 @@ jobs:
           summary="\n".join(report)
           payload=json.dumps({"name":"vps-cloudflare-dns-change","head_sha":os.environ["SHA"],"status":"completed","conclusion":conclusion,"output":{"title":"VPS DNS Resolver Change","summary":"```text\n"+summary+"\n```"}}).encode()
           req=urllib.request.Request(f"https://api.github.com/repos/{os.environ['REPO']}/check-runs",data=payload,headers={"Authorization":f"Bearer {os.environ['GH_TOKEN']}","Accept":"application/vnd.github+json","Content-Type":"application/json","User-Agent":"mcbot-vps-dns-change"},method="POST")
+          urllib.request.urlopen(req,timeout=20).read()
+          if conclusion!="success": raise SystemExit(1)
+          PY
+
+  advanced_live_tcp_audit:
+    if: ${{ inputs.advanced_live_tcp_audit == true }}
+    runs-on: self-hosted
+    timeout-minutes: 3
+    steps:
+      - name: Sample active player TCP RTTs in the Velocity namespace without logging addresses
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+        run: |
+          python3 - <<'PY'
+          import os, subprocess, json, urllib.request, re, time, statistics
+          proxy="f32ad6e8-551b-483d-bcca-fcc3fb593036"
+          cfg="/var/lib/pterodactyl/volumes/f32ad6e8-551b-483d-bcca-fcc3fb593036/velocity.toml"
+          def run(args,timeout=15):
+              try: return subprocess.run(args,capture_output=True,text=True,timeout=timeout)
+              except Exception as e: return None
+          report=[]
+          def pct(values,p):
+              if not values: return None
+              vals=sorted(values); return vals[min(len(vals)-1,int((len(vals)-1)*p))]
+          try:
+              text=run(["sudo","-n","cat",cfg])
+              m=re.search(r'^\s*bind\s*=\s*"[^"]*:([0-9]+)"',text.stdout,re.M) if text and text.returncode==0 else None
+              port=int(m.group(1)) if m else 25565
+              p=run(["sudo","-n","docker","inspect","-f","{{.State.Pid}}",proxy])
+              pid=p.stdout.strip() if p and p.returncode==0 else ""
+              if not pid or not pid.isdigit() or pid=="0": raise RuntimeError("Velocity container is not running")
+              rtts=[]; sample_medians=[]; counts=[]; retrans_samples=0; success_samples=0
+              for _ in range(30):
+                  r=run(["sudo","-n","nsenter","-t",pid,"-n","ss","-Htin","state","established"],timeout=10)
+                  if r and r.returncode==0:
+                      current=False; in_port=0; sample_rtt=[]; sample_retrans=False
+                      for line in r.stdout.splitlines():
+                          fields=line.split()
+                          if fields and fields[0]=="ESTAB":
+                              current=len(fields)>=5 and fields[3].rsplit(":",1)[-1]==str(port)
+                              if current: in_port+=1
+                          if current:
+                              sample_rtt.extend(float(x) for x in re.findall(r"\brtt:([0-9.]+)/",line))
+                              sample_retrans=sample_retrans or any(int(x)>0 for x in re.findall(r"\bretrans:([0-9]+)/[0-9]+",line))
+                      counts.append(in_port)
+                      if sample_rtt:
+                          success_samples+=1; rtts.extend(sample_rtt); sample_medians.append(statistics.median(sample_rtt))
+                      if sample_retrans: retrans_samples+=1
+                  else: counts.append(0)
+                  time.sleep(1)
+              report.append(f"Velocity configured listener port: {port}")
+              report.append(f"Samples: 30 over 30 seconds; addresses were not recorded")
+              report.append(f"Observed player TCP sockets: peak={max(counts,default=0)}, samples with RTT={success_samples}/30")
+              if rtts:
+                  report.append(f"RTT ms across active sockets/samples: min={min(rtts):.2f}, median={statistics.median(rtts):.2f}, p95={pct(rtts,.95):.2f}, max={max(rtts):.2f}")
+                  report.append(f"Per-sample median RTT ms: min={min(sample_medians):.2f}, median={statistics.median(sample_medians):.2f}, p95={pct(sample_medians,.95):.2f}, max={max(sample_medians):.2f}")
+                  report.append(f"Samples with TCP retransmission activity: {retrans_samples}/30")
+              else: report.append("No matching active player TCP RTTs were available; ensure a player is online on the public listener during the sample.")
+              conclusion="success"
+          except Exception as e:
+              report.append(f"ERROR: {type(e).__name__}: {e}")
+              conclusion="failure"
+          summary="\n".join(report)
+          payload=json.dumps({"name":"velocity-live-player-rtt-audit","head_sha":os.environ["SHA"],"status":"completed","conclusion":conclusion,"output":{"title":"Anonymized Live Velocity RTT Audit","summary":"```text\n"+summary+"\n```"}}).encode()
+          req=urllib.request.Request(f"https://api.github.com/repos/{os.environ['REPO']}/check-runs",data=payload,headers={"Authorization":f"Bearer {os.environ['GH_TOKEN']}","Accept":"application/vnd.github+json","Content-Type":"application/json","User-Agent":"mcbot-live-rtt-audit"},method="POST")
           urllib.request.urlopen(req,timeout=20).read()
           if conclusion!="success": raise SystemExit(1)
           PY

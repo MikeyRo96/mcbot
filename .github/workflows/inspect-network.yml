@@ -1763,7 +1763,7 @@ jobs:
               proc=None
               try:
                   proc=subprocess.Popen(["sudo","-n","docker","attach","--sig-proxy=false",cid],stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,start_new_session=True)
-                  proc.stdin.write(text.encode("utf-8")+b"\r"); proc.stdin.flush()
+                  proc.stdin.write(text.encode("utf-8")+b"\n"); proc.stdin.flush()
                   time.sleep(2.5)
                   os.killpg(proc.pid,signal.SIGTERM)
                   output,_=proc.communicate(timeout=3)
@@ -1804,7 +1804,9 @@ jobs:
               if verify.returncode or verify.stdout!=updated: raise RuntimeError("AuthMe config read-back mismatch")
               print(f"Backed up AuthMe config to {backup}; raising maxRegPerIp from 1 to 5. No restart will be issued.",flush=True)
               output=command("authme reload")
-              if not reload_success(output): raise RuntimeError("AuthMe reload success was not confirmed through the live Lobby console")
+              if not reload_success(output):
+                  report.append("Sanitized AuthMe console diagnostic: "+json.dumps({"response_bytes":len(output.encode("utf-8","replace")),"contains_authme":bool(re.search(r"authme",output,re.I)),"contains_reload_word":bool(re.search(r"reload|reincarcat|reîncărcat",output,re.I)),"contains_success_word":bool(re.search(r"correct|corect|succes|success",output,re.I)),"contains_error_word":bool(re.search(r"error|failed|exception|eroare|esuat",output,re.I))}))
+                  raise RuntimeError("AuthMe reload success was not confirmed through the live Lobby console")
               current=sudo("docker","inspect","-f","{{.State.Status}} {{.State.StartedAt}}",cid)
               if current.returncode or current.stdout.strip()!="running "+old_started: raise RuntimeError("Lobby process state changed during the hot reload")
               verify=sudo("cat",config_path)

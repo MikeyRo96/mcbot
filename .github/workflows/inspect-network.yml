@@ -790,7 +790,7 @@ jobs:
                       entries=[]
                       for i in range(start+1,end):
                           body=lines[i].rstrip("\r\n")
-                          m=re.match(r"^( +)(enabled|value)(\s*:\s*)(.*)$",body)
+                          m=re.match(r"^([ \t]+)(enabled|value)(\s*:\s*)(.*)$",body)
                           if m: entries.append((i,m))
                       child_indent=min((len(m.group(1)) for _,m in entries),default=2)
                       seen=set()
@@ -812,11 +812,13 @@ jobs:
                   if wr.returncode: raise RuntimeError(f"Could not update {name} TAB config")
                   changed.append(name)
                   verify=sudo("cat",config).stdout
-                  section=re.search(r"(?ms)^ping-spoof\s*:\s*\n((?:^[ \t]+.*\n)*)",verify)
+                  rows=verify.splitlines()
+                  section_index=next((i for i,row in enumerate(rows) if re.match(r"^ping-spoof\s*:",row)),None)
                   values={}
-                  if section:
-                      for row in section.group(1).splitlines():
-                          m=re.match(r"^\s*(enabled|value)\s*:\s*([^#\s]+)",row)
+                  if section_index is not None:
+                      for row in rows[section_index+1:]:
+                          if row.strip() and not row.lstrip().startswith("#") and not row.startswith((" ","\t")): break
+                          m=re.match(r"^[ \t]+(enabled|value)\s*:\s*([^#\s]+)",row)
                           if m: values[m.group(1)]=m.group(2)
                   if values.get("enabled")!="true" or values.get("value")!="0": raise RuntimeError(f"{name} config verification failed: {values}")
               for name,data in manifest["targets"].items():

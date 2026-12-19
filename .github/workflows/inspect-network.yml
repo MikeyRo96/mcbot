@@ -78,6 +78,11 @@ on:
         required: false
         type: boolean
         default: false
+      fix_oneblock_command_aliases:
+        description: Back up and correct OneBlock quests/chatcolor aliases to open their DeluxeMenus GUIs, restart and verify OneBlock
+        required: false
+        type: boolean
+        default: false
       rollback_tab_ping_spoof:
         description: Restore backed-up TAB configs and restart affected backends
         required: false
@@ -1632,6 +1637,11 @@ jobs:
                               if indent<=gui_indent: gui_indent=None; continue
                               m=re.match(r"^\s{2,}([A-Za-z0-9_-]+)\s*:\s*$",row)
                               if m and indent==gui_indent+2: declared.add(m.group(1))
+                  lp_matches=run("grep","-RhoE","--include=*.yml","--include=*.json","bukkit\.command\.plugins|minecraft\.command\.plugins",root+"/plugins/LuckPerms",root+"/permissions.yml")
+                  lp_nodes=lp_matches.stdout.splitlines() if lp_matches and lp_matches.returncode==0 else []
+                  lp_storage=run("grep","-nE","^storage-method:",root+"/plugins/LuckPerms/config.yml")
+                  report.append("Explicit plugin-list permission node matches in local LuckPerms/permissions.yml files: "+str(len(lp_nodes)))
+                  report.append("LuckPerms storage-method setting: "+("; ".join(x.strip() for x in lp_storage.stdout.splitlines()[:3]) if lp_storage and lp_storage.returncode==0 else "config unavailable"))
                   report.append("Declared DeluxeMenus IDs: "+(", ".join(sorted(declared)) if declared else "none read"))
                   refs=[]
                   menu_root=root+"/plugins/DeluxeMenus/gui_menus"
@@ -1817,6 +1827,94 @@ jobs:
           summary="\n".join(report)
           payload=json.dumps({"name":"oneblock-menu-config-fix","head_sha":os.environ["SHA"],"status":"completed","conclusion":conclusion,"output":{"title":"OneBlock Menu Config Repair","summary":"```text\n"+summary[:20000]+"\n```"}}).encode()
           req=urllib.request.Request(f"https://api.github.com/repos/{os.environ['REPO']}/check-runs",data=payload,headers={"Authorization":f"Bearer {os.environ['GH_TOKEN']}","Accept":"application/vnd.github+json","Content-Type":"application/json","User-Agent":"mcbot-oneblock-menu-fix"},method="POST")
+          urllib.request.urlopen(req,timeout=20).read()
+          if conclusion!="success": raise SystemExit(1)
+          PY
+
+  fix_oneblock_command_aliases:
+    if: ${{ inputs.fix_oneblock_command_aliases == true }}
+    runs-on: self-hosted
+    timeout-minutes: 15
+    steps:
+      - name: Back up, repair OneBlock GUI aliases, restart and verify
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+        run: |
+          python3 - <<'PY'
+          import os,subprocess,json,urllib.request,time,re,datetime
+          cid="12962e8c-2b72-4100-85a4-eea0b44d5b70"
+          root=f"/var/lib/pterodactyl/volumes/{cid}"
+          path=root+"/commands.yml"
+          original=None; backup=""; changed=False; restart_attempted=False
+          report=[]; conclusion="failure"
+          def sudo(*args,input=None,timeout=30):
+              return subprocess.run(["sudo","-n",*args],input=input,capture_output=True,text=True,timeout=timeout)
+          def boot_ok(old_started):
+              for _ in range(80):
+                  state=sudo("docker","inspect","-f","{{.State.Status}} {{.State.StartedAt}}",cid)
+                  logs=sudo("tail","-n","5000",root+"/logs/latest.log")
+                  if state.returncode==0 and logs.returncode==0:
+                      current,started=state.stdout.strip().split(" ",1)
+                      starts=list(re.finditer(r"Starting minecraft server version",logs.stdout))
+                      dones=list(re.finditer(r"Done \(.*For help, type",logs.stdout))
+                      if current=="running" and started!=old_started and starts and dones and dones[-1].start()>starts[-1].start():
+                          latest=logs.stdout[starts[-1].start():]
+                          bad=bool(re.search(r"Could not register alias (?:quests|chatcolor)|Error occurred while enabling DeluxeMenus",latest,re.I))
+                          return not bad,latest
+                  time.sleep(3)
+              return False,""
+          try:
+              state=sudo("docker","inspect","-f","{{.State.Status}} {{.State.StartedAt}}",cid)
+              if state.returncode or not state.stdout.strip().startswith("running "): raise RuntimeError("OneBlock is not running; no files changed")
+              old_started=state.stdout.strip().split(" ",1)[1]
+              read=sudo("cat",path)
+              if read.returncode: raise RuntimeError("commands.yml unavailable; no files changed")
+              original=read.stdout
+              replacements={"  - deluxemenus:quests $1-":"  - dm open quests","  - chatcolor2:chatcolor gui":"  - dm open chatcolor"}
+              updated=original
+              for old,new in replacements.items():
+                  count=updated.count(old)
+                  if count!=1: raise RuntimeError(f"Expected exactly one alias line for {old!r}, found {count}; no files changed")
+                  updated=updated.replace(old,new,1)
+              if updated==original: raise RuntimeError("Alias repair made no changes")
+              stamp=datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%d-%H%M%S")
+              backup=f"/var/lib/pterodactyl/backups/mcbot-oneblock-command-aliases-{stamp}/commands.yml"
+              if sudo("mkdir","-p",os.path.dirname(backup)).returncode: raise RuntimeError("Could not create backup directory; no files changed")
+              if sudo("cp","-a",path,backup).returncode: raise RuntimeError("Could not back up commands.yml; no files changed")
+              result=sudo("tee",path,input=updated,timeout=20)
+              if result.returncode: raise RuntimeError("Could not write commands.yml")
+              changed=True
+              check=sudo("cat",path)
+              if check.returncode or check.stdout!=updated: raise RuntimeError("commands.yml read-back mismatch")
+              if "  - dm open quests" not in check.stdout or "  - dm open chatcolor" not in check.stdout: raise RuntimeError("Alias replacements failed validation")
+              print(f"Backed up commands.yml to {backup}; validated both DeluxeMenus aliases.",flush=True)
+              restart_attempted=True
+              rr=sudo("docker","restart",cid,timeout=180)
+              if rr.returncode: raise RuntimeError("OneBlock restart command failed")
+              print("OneBlock restart issued; verifying new Paper boot and alias registration.",flush=True)
+              ready,latest=boot_ok(old_started)
+              if not ready:
+                  problems=[x.strip() for x in latest.splitlines() if re.search(r"Could not register alias (?:quests|chatcolor)|DeluxeMenus|Done \(.*For help, type",x,re.I)]
+                  raise RuntimeError("OneBlock boot or alias registration could not be verified"+(": "+" | ".join(problems[-8:]) if problems else "; startup log check timed out"))
+              report=["Changed /quests to `dm open quests` and /chatcolor to `dm open chatcolor`.",f"commands.yml backup: {backup}","OneBlock is running and Paper boot completed; neither alias failed registration in the new startup log.","No maintenance mode or whitelist was applied."]
+              conclusion="success"
+          except Exception as exc:
+              report.append(f"ERROR: {type(exc).__name__}: {exc}")
+              if backup: report.append(f"Backup: {backup}")
+              if changed and original is not None:
+                  restore=sudo("tee",path,input=original,timeout=20)
+                  report.append("Restored original commands.yml: "+("yes" if restore.returncode==0 else "FAILED"))
+                  if restore.returncode==0 and restart_attempted:
+                      current=sudo("docker","inspect","-f","{{.State.StartedAt}}",cid)
+                      before=current.stdout.strip() if current.returncode==0 else ""
+                      rr=sudo("docker","restart",cid,timeout=180)
+                      restored,_=boot_ok(before) if rr.returncode==0 else (False,"")
+                      report.append("Rollback Paper boot: "+("verified" if restored else "not verified"))
+          summary="\n".join(report)
+          payload=json.dumps({"name":"oneblock-command-alias-fix","head_sha":os.environ["SHA"],"status":"completed","conclusion":conclusion,"output":{"title":"OneBlock GUI Command Alias Repair","summary":"```text\n"+summary[:12000]+"\n```"}}).encode()
+          req=urllib.request.Request(f"https://api.github.com/repos/{os.environ['REPO']}/check-runs",data=payload,headers={"Authorization":f"Bearer {os.environ['GH_TOKEN']}","Accept":"application/vnd.github+json","Content-Type":"application/json","User-Agent":"mcbot-oneblock-alias-repair"},method="POST")
           urllib.request.urlopen(req,timeout=20).read()
           if conclusion!="success": raise SystemExit(1)
           PY

@@ -1446,13 +1446,13 @@ jobs:
                           configs.append({"config":conf,"surface":surface,"config_existed":existed,"backup":bpath})
                       if not found_existing: raise RuntimeError(f"No Spark config found on {name}; no settings changed")
                       manifest["targets"][name]={"container":cid,"configs":configs}
-                  if sudo("tee",state,input=json.dumps(manifest),timeout=10).returncode: raise RuntimeError("Could not save rollback state")
                   state_created=True
+                  if sudo("tee",state,input=json.dumps(manifest),timeout=10).returncode: raise RuntimeError("Could not save rollback state")
                   for name,item in manifest["targets"].items():
                       for config in item["configs"]:
-                          raw=sudo("cat",config["config"])
-                          if raw.returncode: raise RuntimeError(f"Could not reread {name} {config['surface']} Spark config")
-                          cfg=json.loads(raw.stdout)
+                          raw=sudo("cat",config["config"]) if config["config_existed"] else None
+                          if raw and raw.returncode: raise RuntimeError(f"Could not reread {name} {config['surface']} Spark config")
+                          cfg=json.loads(raw.stdout) if raw else {}
                           previous=cfg.get("backgroundProfiler","<default true>")
                           cfg["backgroundProfiler"]=False
                           touched.append((name,config))

@@ -1746,12 +1746,28 @@ jobs:
           SHA: ${{ github.sha }}
         run: |
           python3 - <<'PY'
-          import os,subprocess,json,urllib.request,re
+          import os,subprocess,json,urllib.request,re,time,signal
           servers={"Velocity":"f32ad6e8-551b-483d-bcca-fcc3fb593036","Lobby":"df7b528b-6e27-4f9a-86be-d9fc813b7a81","Survival":"b0b4d978-4dbe-494d-be90-97913fcc3d78","OneBlock":"12962e8c-2b72-4100-85a4-eea0b44d5b70","BoxPvP":"5dd89bb1-9ce8-4be6-a3c4-30b4de7f23b3"}
           report=[]
           def run(*args,timeout=20):
               try: return subprocess.run(["sudo","-n",*args],capture_output=True,text=True,timeout=timeout)
               except Exception: return None
+          def probe_console_player_count(cid):
+              proc=None
+              try:
+                  proc=subprocess.Popen(["sudo","-n","docker","attach","--sig-proxy=false",cid],stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,start_new_session=True)
+                  proc.stdin.write(b"list\n"); proc.stdin.flush()
+                  time.sleep(1.5)
+                  os.killpg(proc.pid,signal.SIGTERM)
+                  output,_=proc.communicate(timeout=3)
+                  text=re.sub(r"\x1b\[[0-9;]*m","",output.decode("utf-8","replace"))
+                  match=re.search(r"There are (\d+) of a max of (\d+) players online",text,re.I)
+                  return f"{match.group(1)}/{match.group(2)}" if match else "no safe count response"
+              except Exception:
+                  if proc is not None:
+                      try: os.killpg(proc.pid,signal.SIGKILL)
+                      except Exception: pass
+                  return "console probe unavailable"
           categories={"registration cap":r"max(?:imum)? number of registrations|registration limit|too many registrations|maxregperip","maintenance reject":r"mentenan|maintenance","whitelist reject":r"whitelist|not whitelisted","duplicate session":r"already logged|single session|session.*already|force.*session","chat order/signature":r"missed or reordered|reordered chat|invalid.*signature|chat.*signature|signed message","backend connect failure":r"unable to connect to lobby|could not connect|connection refused|server.*unavailable"}
           for name,cid in servers.items():
               root=f"/var/lib/pterodactyl/volumes/{cid}"
@@ -1761,9 +1777,11 @@ jobs:
               if name=="Lobby":
                   stdin_state=run("docker","inspect","-f","OpenStdin={{.Config.OpenStdin}} TTY={{.Config.Tty}}",cid)
                   report.append("Lobby console attachment capability (container metadata only): "+(stdin_state.stdout.strip() if stdin_state and stdin_state.returncode==0 else "unavailable"))
+                  report.append("Lobby online player count (names withheld): "+probe_console_player_count(cid))
               jars=run("find",root+"/plugins","-maxdepth","1","-type","f","-iname","*.jar","-printf","%f\n")
               jar_names=sorted(jars.stdout.splitlines()) if jars and jars.returncode==0 else []
               report.append("Plugin jar names (auth/chat/maintenance/proxy-related): "+(", ".join(x for x in jar_names if re.search(r"auth|login|chat|message|maint|whitelist|velocity|protocol|via",x,re.I)) or "none found"))
+              if name=="Lobby": report.append("All Lobby plugin jar file names: "+(", ".join(jar_names[:120]) if jar_names else "none found"))
               if name=="Lobby":
                   for rel in ("plugins/AuthMe/config.yml","plugins/BloomAuth/config.yml","server.properties"):
                       config=run("cat",root+"/"+rel)

@@ -1959,6 +1959,28 @@ jobs:
           """
                   db_report=run("python3","-c",db_code,root+"/plugins/AuthMe/authme.db",proxy_ip)
                   report.append("AuthMe stored address aggregates only (no names or IPs shown): "+(db_report.stdout.strip()[:800] if db_report and db_report.returncode==0 else "database audit unavailable"))
+              if name in ("Lobby","Survival"):
+                  scan_code="""
+          import sys,zipfile,re,json,os
+          root=sys.argv[1]
+          patterns=[re.compile(x,re.I) for x in (rb'has.{0,100}accounts?',rb'accounts?.{0,100}(?:same.?ip|ip address|address)',rb'(?:alt|alts).{0,80}accounts?',rb'maintenan.{0,100}(?:kick|server|mode)')]
+          hits=[]
+          for path in sys.argv[2:]:
+              try:
+                  with zipfile.ZipFile(path) as archive:
+                      for member in archive.namelist():
+                          if not member.endswith((".class",".yml",".yaml",".json",".properties",".lang")): continue
+                          try: data=archive.read(member)
+                          except Exception: continue
+                          if any(pattern.search(data) for pattern in patterns): hits.append(os.path.basename(path)+"!"+member)
+                          if len(hits)>=50: break
+              except Exception: continue
+              if len(hits)>=50: break
+          print(json.dumps(hits))
+          """
+                  jar_paths=[root+"/plugins/"+x for x in jar_names]
+                  scan=run("python3","-c",scan_code,root+"/plugins",*jar_paths,timeout=30)
+                  report.append("Plugin archive candidates with embedded account/alt/maintenance wording (paths only; no text or IPs): "+(scan.stdout.strip()[:5000] if scan and scan.returncode==0 else "scan unavailable"))
               if name in ("Lobby","Velocity"):
                   matches=run("grep","-RIlE","--include=*.yml","--include=*.yaml","--include=*.toml","--include=*.properties","--include=*.json","maintenance|mentenan|whitelist|maxRegPerIp",root+"/plugins",root+"/velocity.toml",root+"/server.properties")
                   paths=matches.stdout.splitlines() if matches and matches.returncode==0 else []

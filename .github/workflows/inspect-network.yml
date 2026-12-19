@@ -81,8 +81,8 @@ jobs:
                   inventory=sudo("find", d, "-maxdepth", "2", "-type", "f", "-printf", "%P\n")
                   safe_names=[x for x in inventory.stdout.splitlines() if not re.search(r"user|player|account|database|session",x,re.I)]
                   output.append(f"{os.path.basename(d)} file names: " + (", ".join(safe_names[:30]) if safe_names else "none (or only private data files)"))
-                  files=sudo("find", d, "-maxdepth", "3", "-type", "f", "\(", "-iname", "config.yml", "-o", "-iname", "config.yaml", "-o", "-iname", "settings.yml", "-o", "-iname", "config.properties", "\)", "-printf", "%p\n")
-                  config_paths=files.stdout.splitlines()[:10]
+                  config_names={"config.yml","config.yaml","settings.yml","config.properties"}
+                  config_paths=[os.path.join(d,x) for x in inventory.stdout.splitlines() if os.path.basename(x).lower() in config_names][:10]
                   output.append(f"{os.path.basename(d)} config files: " + (", ".join(os.path.basename(p) for p in config_paths) if config_paths else "none found"))
                   for path in config_paths:
                       r=sudo("cat",path)

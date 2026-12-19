@@ -252,7 +252,7 @@ jobs:
           SHA: ${{ github.sha }}
         run: |
           python3 - <<'PY'
-          import os, subprocess, json, urllib.request, time, shutil
+          import os, subprocess, json, urllib.request, time, shutil, re
           out=[]
           def cmd(args,timeout=20):
               try:

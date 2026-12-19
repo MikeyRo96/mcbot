@@ -53,6 +53,16 @@ on:
         required: false
         type: boolean
         default: false
+      apply_tcp_lowat:
+        description: Apply reversible 128 KiB TCP unsent-queue limit for latency-sensitive traffic; persist with backup
+        required: false
+        type: boolean
+        default: false
+      rollback_tcp_lowat:
+        description: Restore the previous TCP unsent-queue limit and sysctl config from backup
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   checks: write
@@ -905,6 +915,112 @@ jobs:
           summary="\n".join(report)
           payload=json.dumps({"name":"tab-ping-spoof-rollback-report","head_sha":os.environ["SHA"],"status":"completed","conclusion":conclusion,"output":{"title":"TAB Ping Display Rollback Report","summary":"```text\n"+summary+"\n```"}}).encode()
           req=urllib.request.Request(f"https://api.github.com/repos/{os.environ['REPO']}/check-runs",data=payload,headers={"Authorization":f"Bearer {os.environ['GH_TOKEN']}","Accept":"application/vnd.github+json","Content-Type":"application/json","User-Agent":"mcbot-tab-ping-spoof-rollback"},method="POST")
+          urllib.request.urlopen(req,timeout=20).read()
+          if conclusion!="success": raise SystemExit(1)
+          PY
+
+  apply_tcp_lowat:
+    if: ${{ inputs.apply_tcp_lowat == true }}
+    runs-on: self-hosted
+    timeout-minutes: 3
+    steps:
+      - name: Back up and apply 128 KiB TCP_NOTSENT_LOWAT without restarting servers
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+        run: |
+          python3 - <<'PY'
+          import os,subprocess,json,urllib.request,time,re
+          def sudo(*args,timeout=20,input=None): return subprocess.run(["sudo","-n",*args],input=input,capture_output=True,text=True,timeout=timeout)
+          conf="/etc/sysctl.d/zzzz-mcbot-tcp-lowat.conf"
+          state="/var/lib/pterodactyl/backups/mcbot-tcp-lowat-state.json"
+          stamp=time.strftime("%Y%m%d-%H%M%S")
+          backup_dir=f"/var/lib/pterodactyl/backups/mcbot-tcp-lowat-{stamp}"
+          backup_conf=backup_dir+"/previous.conf"
+          report=[]; conclusion="failure"; changed=False
+          try:
+              if sudo("test","-e",state).returncode==0: raise RuntimeError("An active TCP lowat backup exists; roll it back before reapplying")
+              current=subprocess.run(["sysctl","-n","net.ipv4.tcp_notsent_lowat"],capture_output=True,text=True,timeout=10)
+              if current.returncode or not current.stdout.strip().isdigit(): raise RuntimeError("Could not read current tcp_notsent_lowat")
+              previous=int(current.stdout.strip())
+              mkdir=sudo("mkdir","-p",backup_dir)
+              if mkdir.returncode: raise RuntimeError("Could not create backup directory")
+              existed=sudo("test","-e",conf).returncode==0
+              if existed:
+                  cp=sudo("cp","-a",conf,backup_conf)
+                  if cp.returncode: raise RuntimeError("Could not back up existing lowat config")
+              metadata={"conf":conf,"config_existed":existed,"backup_conf":backup_conf if existed else "","previous_runtime":previous,"created_utc":time.strftime("%Y-%m-%dT%H:%M:%SZ",time.gmtime())}
+              saved=sudo("tee",state,input=json.dumps(metadata),timeout=10)
+              if saved.returncode: raise RuntimeError("Could not write rollback metadata")
+              write=sudo("tee",conf,input="net.ipv4.tcp_notsent_lowat=131072\n")
+              if write.returncode: raise RuntimeError("Could not write persistent TCP lowat drop-in")
+              changed=True
+              applied=sudo("sysctl","-p",conf)
+              if applied.returncode: raise RuntimeError("Could not apply tcp_notsent_lowat")
+              verify=subprocess.run(["sysctl","-n","net.ipv4.tcp_notsent_lowat"],capture_output=True,text=True,timeout=10)
+              if verify.returncode or verify.stdout.strip()!="131072": raise RuntimeError("TCP lowat read-back verification failed")
+              report=[f"Previous tcp_notsent_lowat: {previous} bytes", "Applied tcp_notsent_lowat: 131072 bytes (128 KiB)", "Setting applies to TCP sockets that do not override TCP_NOTSENT_LOWAT per-socket; no service restart was performed", "Backed up prior config/runtime for rollback", f"Backup directory: {backup_dir}", "This limits unsent application data in TCP write queues; it may improve freshness/jitter but can raise wakeups/context switches or limit throughput. No live player RTT test has demonstrated a benefit yet.", "Rollback: run this workflow with rollback_tcp_lowat=true."]
+              conclusion="success"
+          except Exception as e:
+              report.append(f"ERROR: {type(e).__name__}: {e}")
+              if changed:
+                  if sudo("test","-e",backup_conf).returncode==0: sudo("cp","-a",backup_conf,conf)
+                  else: sudo("rm","-f",conf)
+                  sudo("sysctl","-w",f"net.ipv4.tcp_notsent_lowat={previous}")
+                  report.append("Best-effort previous config/runtime restore attempted")
+              sudo("rm","-f",state)
+          summary="\n".join(report)
+          payload=json.dumps({"name":"tcp-notsent-lowat-apply-report","head_sha":os.environ["SHA"],"status":"completed","conclusion":conclusion,"output":{"title":"TCP Unsent Queue Limit Apply Report","summary":"```text\n"+summary+"\n```"}}).encode()
+          req=urllib.request.Request(f"https://api.github.com/repos/{os.environ['REPO']}/check-runs",data=payload,headers={"Authorization":f"Bearer {os.environ['GH_TOKEN']}","Accept":"application/vnd.github+json","Content-Type":"application/json","User-Agent":"mcbot-tcp-lowat-apply"},method="POST")
+          urllib.request.urlopen(req,timeout=20).read()
+          if conclusion!="success": raise SystemExit(1)
+          PY
+
+  rollback_tcp_lowat:
+    if: ${{ inputs.rollback_tcp_lowat == true }}
+    runs-on: self-hosted
+    timeout-minutes: 3
+    steps:
+      - name: Restore previous TCP_NOTSENT_LOWAT setting and config
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+        run: |
+          python3 - <<'PY'
+          import os,subprocess,json,urllib.request,re
+          def sudo(*args,timeout=20): return subprocess.run(["sudo","-n",*args],capture_output=True,text=True,timeout=timeout)
+          state="/var/lib/pterodactyl/backups/mcbot-tcp-lowat-state.json"
+          conf="/etc/sysctl.d/zzzz-mcbot-tcp-lowat.conf"
+          report=[]; conclusion="failure"
+          try:
+              raw=sudo("cat",state)
+              if raw.returncode: raise RuntimeError("No TCP lowat backup state found")
+              meta=json.loads(raw.stdout)
+              if meta.get("conf")!=conf or not isinstance(meta.get("previous_runtime"),int) or meta["previous_runtime"]<0: raise RuntimeError("Saved state failed safety validation")
+              if meta.get("config_existed"):
+                  backup=meta.get("backup_conf","")
+                  if not backup.startswith("/var/lib/pterodactyl/backups/mcbot-tcp-lowat-") or not backup.endswith("/previous.conf"): raise RuntimeError("Backup path failed safety validation")
+                  restored=sudo("cp","-a",backup,conf)
+                  if restored.returncode: raise RuntimeError("Could not restore previous sysctl config")
+              else:
+                  removed=sudo("rm","-f",conf)
+                  if removed.returncode: raise RuntimeError("Could not remove TCP lowat drop-in")
+              prior=meta["previous_runtime"]
+              applied=sudo("sysctl","-w",f"net.ipv4.tcp_notsent_lowat={prior}")
+              if applied.returncode: raise RuntimeError("Could not restore previous runtime value")
+              verify=subprocess.run(["sysctl","-n","net.ipv4.tcp_notsent_lowat"],capture_output=True,text=True,timeout=10)
+              if verify.returncode or verify.stdout.strip()!=str(prior): raise RuntimeError("Restored value failed read-back")
+              removed=sudo("rm","-f",state)
+              if removed.returncode: raise RuntimeError("Restored sysctl but could not clear rollback state")
+              report=[f"Restored tcp_notsent_lowat: {prior} bytes", "Restored or removed the managed sysctl drop-in", "Backup files retained under /var/lib/pterodactyl/backups"]
+              conclusion="success"
+          except Exception as e:
+              report.append(f"ERROR: {type(e).__name__}: {e}")
+          summary="\n".join(report)
+          payload=json.dumps({"name":"tcp-notsent-lowat-rollback-report","head_sha":os.environ["SHA"],"status":"completed","conclusion":conclusion,"output":{"title":"TCP Unsent Queue Limit Rollback Report","summary":"```text\n"+summary+"\n```"}}).encode()
+          req=urllib.request.Request(f"https://api.github.com/repos/{os.environ['REPO']}/check-runs",data=payload,headers={"Authorization":f"Bearer {os.environ['GH_TOKEN']}","Accept":"application/vnd.github+json","Content-Type":"application/json","User-Agent":"mcbot-tcp-lowat-rollback"},method="POST")
           urllib.request.urlopen(req,timeout=20).read()
           if conclusion!="success": raise SystemExit(1)
           PY

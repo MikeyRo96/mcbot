@@ -2000,6 +2000,15 @@ jobs:
                       if safe: report.append(f"Safe access settings from {rel}:\n"+"\n".join(safe[:30]))
               if name=="Lobby":
                   proxy_root="/var/lib/pterodactyl/volumes/f32ad6e8-551b-483d-bcca-fcc3fb593036"
+                  proxy_cid="f32ad6e8-551b-483d-bcca-fcc3fb593036"
+                  proxy_jars=run("find",proxy_root,"-maxdepth","1","-type","f","-iname","*velocity*.jar","-printf","%f\n")
+                  report.append("Velocity runtime jar filename(s): "+(", ".join(proxy_jars.stdout.splitlines()[:5]) if proxy_jars and proxy_jars.returncode==0 and proxy_jars.stdout.strip() else "not found"))
+                  proxy_top=run("docker","top",proxy_cid,"-eo","args")
+                  proxy_versions=[]
+                  if proxy_top and proxy_top.returncode==0:
+                      for argline in proxy_top.stdout.splitlines():
+                          proxy_versions.extend(re.findall(r"(?:velocity[^\s]*?)(?:[-_]v?([0-9]+\.[0-9]+(?:\.[0-9]+)?))?\.jar",argline,re.I))
+                  report.append("Velocity process version extracted from jar args: "+(", ".join(x for x in proxy_versions if x) or "version not encoded in process args"))
                   velocity=run("cat",proxy_root+"/velocity.toml")
                   if velocity and velocity.returncode==0:
                       server_section=re.search(r"(?ms)^\[servers\]\s*\n(.*?)(?=^\[|\Z)",velocity.stdout)

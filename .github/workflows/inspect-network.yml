@@ -28,6 +28,16 @@ on:
         required: false
         type: boolean
         default: false
+      disable_spark_background_profiler:
+        description: Disable Spark's always-on background sampler on Paper backends, preserving on-demand profiling
+        required: false
+        type: boolean
+        default: false
+      rollback_spark_background_profiler:
+        description: Restore backed-up Spark profiler settings and restart affected backends
+        required: false
+        type: boolean
+        default: false
       trial_cubic:
         description: Temporarily switch new VPS TCP connections from BBR to CUBIC for 20 minutes, with automatic rollback
         required: false
@@ -1344,4 +1354,118 @@ jobs:
               method="POST"
           )
           urllib.request.urlopen(req, timeout=20).read()
+          PY
+
+  manage_spark_background_profiler:
+    if: ${{ inputs.disable_spark_background_profiler == true || inputs.rollback_spark_background_profiler == true }}
+    runs-on: self-hosted
+    timeout-minutes: 12
+    steps:
+      - name: Back up and disable Spark continuous sampling, or restore its prior config
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+          APPLY: ${{ inputs.disable_spark_background_profiler }}
+          ROLLBACK: ${{ inputs.rollback_spark_background_profiler }}
+        run: |
+          python3 - <<'PY'
+          import os,subprocess,json,urllib.request,time,re
+          targets={"Lobby":"df7b528b-6e27-4f9a-86be-d9fc813b7a81","Survival":"b0b4d978-4dbe-494d-be90-97913fcc3d78","OneBlock":"12962e8c-2b72-4100-85a4-eea0b44d5b70"}
+          state="/var/lib/pterodactyl/backups/mcbot-spark-background-profiler-state.json"
+          report=[]; conclusion="failure"; touched=[]; restarted=[]
+          def sudo(*args,input=None,timeout=30):
+              return subprocess.run(["sudo","-n",*args],input=input,capture_output=True,text=True,timeout=timeout)
+          def verify_boot(cid):
+              for _ in range(90):
+                  st=sudo("docker","inspect","-f","{{.State.Status}}",cid)
+                  logs=sudo("tail","-n","1200",f"/var/lib/pterodactyl/volumes/{cid}/logs/latest.log")
+                  if st.returncode==0 and st.stdout.strip()=="running" and logs.returncode==0:
+                      starts=list(re.finditer(r"Starting minecraft server version",logs.stdout))
+                      dones=list(re.finditer(r"Done \(.*For help, type",logs.stdout))
+                      if starts and dones and dones[-1].start()>starts[-1].start():
+                          tail=logs.stdout[starts[-1].start():]
+                          return True,"Starting background profiler" not in tail
+                  time.sleep(3)
+              return False,False
+          try:
+              apply=os.environ.get("APPLY","false").lower()=="true"
+              rollback=os.environ.get("ROLLBACK","false").lower()=="true"
+              if apply==rollback: raise RuntimeError("Choose exactly one action: disable or rollback")
+              if apply:
+                  if sudo("test","-e",state).returncode==0: raise RuntimeError("An active Spark backup exists; roll it back before applying again")
+                  stamp=time.strftime("%Y%m%d-%H%M%S")
+                  backup_dir=f"/var/lib/pterodactyl/backups/mcbot-spark-background-profiler-{stamp}"
+                  if sudo("mkdir","-p",backup_dir).returncode: raise RuntimeError("Could not create backup directory")
+                  manifest={"backup_dir":backup_dir,"targets":{}}
+                  # Preflight all servers and preserve each original JSON before editing any.
+                  for name,cid in targets.items():
+                      conf=f"/var/lib/pterodactyl/volumes/{cid}/plugins/spark/config.json"
+                      st=sudo("docker","inspect","-f","{{.State.Status}}",cid)
+                      if st.returncode or st.stdout.strip()!="running": raise RuntimeError(f"{name} is not running; no settings changed")
+                      raw=sudo("cat",conf)
+                      if raw.returncode: raise RuntimeError(f"Spark config missing on {name}; no settings changed")
+                      cfg=json.loads(raw.stdout)
+                      if not isinstance(cfg,dict): raise RuntimeError(f"Spark config on {name} is not a JSON object")
+                      bpath=f"{backup_dir}/{name.lower()}-config.json"
+                      if sudo("cp","-a",conf,bpath).returncode: raise RuntimeError(f"Could not back up {name} Spark config")
+                      manifest["targets"][name]={"container":cid,"config":conf,"backup":bpath}
+                  if sudo("tee",state,input=json.dumps(manifest),timeout=10).returncode: raise RuntimeError("Could not save rollback state")
+                  for name,item in manifest["targets"].items():
+                      raw=sudo("cat",item["config"])
+                      cfg=json.loads(raw.stdout); previous=cfg.get("backgroundProfiler","<default true>")
+                      cfg["backgroundProfiler"]=False
+                      written=sudo("tee",item["config"],input=json.dumps(cfg,indent=2,sort_keys=True)+"\n",timeout=15)
+                      if written.returncode: raise RuntimeError(f"Could not update {name} Spark config")
+                      touched.append(name)
+                      check=json.loads(sudo("cat",item["config"]).stdout)
+                      if check.get("backgroundProfiler") is not False: raise RuntimeError(f"Read-back failed for {name}")
+                      item["previous_backgroundProfiler"]=previous
+                  # Persist pre-change values in state for auditable rollback reporting.
+                  if sudo("tee",state,input=json.dumps(manifest),timeout=10).returncode: raise RuntimeError("Could not update rollback manifest")
+                  for name,item in manifest["targets"].items():
+                      r=sudo("docker","restart",item["container"],timeout=180)
+                      if r.returncode: raise RuntimeError(f"Restart failed for {name}")
+                      restarted.append(name)
+                      boot_ok,sampler_absent=verify_boot(item["container"])
+                      current=json.loads(sudo("cat",item["config"]).stdout)
+                      if not boot_ok or current.get("backgroundProfiler") is not False or not sampler_absent:
+                          raise RuntimeError(f"{name} verification failed: boot={boot_ok}, background sampler absent={sampler_absent}")
+                  report=["Disabled Spark automatic background profiler on Lobby, Survival and OneBlock.","Verified each backend completed startup and did not log 'Starting background profiler'.","On-demand Spark commands/profile capability remain installed; no plugin was added or removed.",f"Backups and rollback state: {backup_dir}","Rollback: run Inspect Velocity Network with rollback_spark_background_profiler=true."]
+                  for name,item in manifest["targets"].items(): report.append(f"{name}: prior backgroundProfiler={item['previous_backgroundProfiler']}; now false")
+                  conclusion="success"
+              else:
+                  raw=sudo("cat",state)
+                  if raw.returncode: raise RuntimeError("No Spark background-profiler backup state found")
+                  manifest=json.loads(raw.stdout); base=manifest.get("backup_dir","")
+                  if not base.startswith("/var/lib/pterodactyl/backups/mcbot-spark-background-profiler-"): raise RuntimeError("Backup directory failed safety validation")
+                  restored=[]
+                  for name,item in manifest.get("targets",{}).items():
+                      if name not in targets or item.get("container")!=targets[name]: raise RuntimeError("Unexpected target in rollback metadata")
+                      if item.get("config")!=f"/var/lib/pterodactyl/volumes/{targets[name]}/plugins/spark/config.json" or not item.get("backup","").startswith(base+"/"): raise RuntimeError("Config/backup path failed safety validation")
+                      if sudo("cp","-a",item["backup"],item["config"]).returncode: raise RuntimeError(f"Could not restore {name} config")
+                      restored.append(name)
+                  for name in restored:
+                      cid=targets[name]
+                      if sudo("docker","restart",cid,timeout=180).returncode: raise RuntimeError(f"Restart failed for {name} rollback")
+                      ok,_=verify_boot(cid)
+                      if not ok: raise RuntimeError(f"{name} did not complete startup after rollback")
+                  if sudo("rm","-f",state).returncode: raise RuntimeError("Restored config but could not clear rollback state")
+                  report=["Restored original Spark configs on: "+", ".join(restored),"Restarted affected backends; backups retained."]
+                  conclusion="success"
+          except Exception as exc:
+              report.append(f"ERROR: {type(exc).__name__}: {exc}")
+              if locals().get("apply",False):
+                  # Restore exact original files if an apply failed partway through.
+                  for name in touched:
+                      item=manifest.get("targets",{}).get(name,{})
+                      if item.get("backup"): sudo("cp","-a",item["backup"],item["config"])
+                  for name in restarted: sudo("docker","restart",targets[name],timeout=180)
+                  sudo("rm","-f",state)
+                  if touched: report.append("Best-effort exact-config rollback attempted")
+          summary="\n".join(report)
+          payload=json.dumps({"name":"spark-background-profiler-change","head_sha":os.environ["SHA"],"status":"completed","conclusion":conclusion,"output":{"title":"Spark Background Profiler Native Server Tuning","summary":"```text\n"+summary+"\n```"}}).encode()
+          req=urllib.request.Request(f"https://api.github.com/repos/{os.environ['REPO']}/check-runs",data=payload,headers={"Authorization":f"Bearer {os.environ['GH_TOKEN']}","Accept":"application/vnd.github+json","Content-Type":"application/json","User-Agent":"mcbot-spark-background-profiler-tuning"},method="POST")
+          urllib.request.urlopen(req,timeout=20).read()
+          if conclusion!="success": raise SystemExit(1)
           PY

@@ -75,10 +75,13 @@ jobs:
               output.append("Authentication-related plugin jars: " + (", ".join(sorted(matched)) if matched else "none found"))
               dirs=sudo("find", f"{root}/plugins", "-maxdepth", "2", "-type", "d", "-printf", "%p\n")
               authdirs=[p for p in dirs.stdout.splitlines() if re.search(r"auth|login|premium",p,re.I)]
+              output.append("Authentication plugin data folders: " + (", ".join(os.path.basename(p) for p in authdirs) if authdirs else "none found"))
               found=False
               for d in authdirs:
                   files=sudo("find", d, "-maxdepth", "2", "-type", "f", "\(", "-iname", "config.yml", "-o", "-iname", "config.yaml", "-o", "-iname", "settings.yml", "\)", "-printf", "%p\n")
-                  for path in files.stdout.splitlines()[:10]:
+                  config_paths=files.stdout.splitlines()[:10]
+                  output.append("Config files: " + (", ".join(os.path.basename(p) for p in config_paths) if config_paths else "none in plugin folder"))
+                  for path in config_paths:
                       r=sudo("cat",path)
                       if r.returncode: continue
                       config_lines=r.stdout.splitlines()

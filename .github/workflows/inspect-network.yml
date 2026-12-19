@@ -2,6 +2,12 @@ name: Wait for Survival to finish booting and verify menu updates
 
 on:
   workflow_dispatch:
+    inputs:
+      apply_auth_sessions:
+        description: Enable a 24-hour AuthMe session on Lobby and restart Lobby
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   checks: write
@@ -111,4 +117,90 @@ jobs:
           payload=json.dumps({"name":"authentication-session-settings-audit","head_sha":os.environ["SHA"],"status":"completed","conclusion":"success","output":{"title":"Read-only Login Session Audit","summary":"```text\n"+summary[:50000]+"\n```"}}).encode()
           req=urllib.request.Request(f"https://api.github.com/repos/{os.environ['REPO']}/check-runs",data=payload,headers={"Authorization":f"Bearer {os.environ['GH_TOKEN']}","Accept":"application/vnd.github+json","Content-Type":"application/json","User-Agent":"mcbot-auth-session-inspector"},method="POST")
           urllib.request.urlopen(req,timeout=20).read()
+          PY
+
+  enable_authme_sessions:
+    if: ${{ inputs.apply_auth_sessions == true }}
+    runs-on: self-hosted
+    timeout-minutes: 6
+    steps:
+      - name: Back up AuthMe config, enable 24-hour session, restart Lobby, and verify
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+        run: |
+          python3 - <<'PY'
+          import os, subprocess, json, urllib.request, re, time
+          root="/var/lib/pterodactyl/volumes/df7b528b-6e27-4f9a-86be-d9fc813b7a81"
+          config=root+"/plugins/AuthMe/config.yml"
+          container="df7b528b-6e27-4f9a-86be-d9fc813b7a81"
+          backup="/var/lib/pterodactyl/backups/authme-session-24h-"+time.strftime("%Y%m%d-%H%M%S")
+          def sudo(*args, input=None, timeout=30):
+              return subprocess.run(["sudo","-n",*args],input=input,capture_output=True,text=True,timeout=timeout)
+          lines=[]
+          def log(key,value): lines.append(f"{key}: {value}")
+          os.makedirs("/tmp",exist_ok=True)
+          mkdir=sudo("mkdir","-p",backup)
+          if mkdir.returncode: raise RuntimeError("Could not create backup directory")
+          cp=sudo("cp","-a",config,backup+"/config.yml")
+          if cp.returncode: raise RuntimeError("Could not back up AuthMe config")
+          original=sudo("cat",config)
+          if original.returncode: raise RuntimeError("Could not read AuthMe config")
+          data=original.stdout
+          raw=data.splitlines(keepends=True)
+          start=None; base_indent=None; end=None
+          for i,line in enumerate(raw):
+              m=re.match(r"^( *)sessions\\s*:",line)
+              if m:
+                  start=i; base_indent=len(m.group(1)); break
+          if start is None: raise RuntimeError("Could not locate AuthMe sessions section; left config unchanged")
+          end=len(raw)
+          for i in range(start+1,len(raw)):
+              stripped=raw[i].strip()
+              if stripped and not stripped.startswith("#"):
+                  indent=len(raw[i])-len(raw[i].lstrip())
+                  if indent<=base_indent:
+                      end=i; break
+          found={"enabled":0,"timeout":0}
+          for i in range(start+1,end):
+              m=re.match(r"^( *)(enabled|timeout)(\\s*:\\s*)([^#\\r\\n]*)(.*)$",raw[i])
+              if m and len(m.group(1))==base_indent+2 and m.group(2) in found:
+                  key=m.group(2); value="true" if key=="enabled" else "1440"
+                  raw[i]=m.group(1)+key+m.group(3)+value+m.group(5)
+                  found[key]+=1
+          if found!={"enabled":1,"timeout":1}: raise RuntimeError(f"Expected one session enabled and timeout setting; found {found}")
+          updated="".join(raw)
+          check=updated[start:end]
+          if not re.search(r"^\\s+enabled:\\s*true\\s*(?:#.*)?$",check,re.M) or not re.search(r"^\\s+timeout:\\s*1440\\s*(?:#.*)?$",check,re.M):
+              raise RuntimeError("Post-edit validation failed; config not changed")
+          write=sudo("tee",config,input=updated)
+          if write.returncode: raise RuntimeError("Failed to write AuthMe config")
+          verify=sudo("cat",config).stdout
+          session_ok=bool(re.search(r"^\\s+enabled:\\s*true\\s*(?:#.*)?$",verify[start:end],re.M) and re.search(r"^\\s+timeout:\\s*1440\\s*(?:#.*)?$",verify[start:end],re.M))
+          if not session_ok: raise RuntimeError("AuthMe config read-back verification failed")
+          log("AuthMe sessions enabled",session_ok)
+          log("Session timeout minutes",1440)
+          log("Backup",backup+"/config.yml")
+          restart=sudo("docker","restart",container,timeout=90)
+          log("Lobby restart result",f"rc={restart.returncode}")
+          started=False; complete=False; latest=""
+          for _ in range(60):
+              latest=sudo("cat",root+"/logs/latest.log").stdout
+              starts=list(re.finditer(r"Starting minecraft server version",latest))
+              dones=list(re.finditer(r"Done \\(.*For help, type",latest))
+              started=bool(starts)
+              complete=bool(starts and dones and dones[-1].start()>starts[-1].start())
+              if complete: break
+              time.sleep(3)
+          state=sudo("docker","inspect","-f","{{.State.Status}}",container)
+          running=state.returncode==0 and state.stdout.strip()=="running"
+          log("Lobby container running",running)
+          log("Lobby startup completed",complete)
+          summary="\\n".join(lines)
+          conclusion="success" if session_ok and restart.returncode==0 and running and complete else "failure"
+          payload=json.dumps({"name":"authme-24-hour-session-change","head_sha":os.environ["SHA"],"status":"completed","conclusion":conclusion,"output":{"title":"AuthMe 24-hour session change","summary":"```text\\n"+summary+"\\n```"}}).encode()
+          req=urllib.request.Request(f"https://api.github.com/repos/{os.environ['REPO']}/check-runs",data=payload,headers={"Authorization":f"Bearer {os.environ['GH_TOKEN']}","Accept":"application/vnd.github+json","Content-Type":"application/json","User-Agent":"mcbot-authme-session-change"},method="POST")
+          urllib.request.urlopen(req,timeout=20).read()
+          if conclusion!="success": raise SystemExit(1)
           PY

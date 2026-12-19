@@ -1881,6 +1881,45 @@ jobs:
                           if re.search(r"^\s*(?:maxRegPerIp|maxLoginPerIp|maxRegPerUser|ForceSingleSession|white-list|whitelist|max-players|online-mode|enforce-secure-profile|enable-rcon)\s*[:=]",line,re.I):
                               safe.append(f"{i}: {line.strip()[:200]}")
                       if safe: report.append(f"Safe access settings from {rel}:\n"+"\n".join(safe[:30]))
+              if name=="Lobby":
+                  proxy_root="/var/lib/pterodactyl/volumes/f32ad6e8-551b-483d-bcca-fcc3fb593036"
+                  velocity=run("cat",proxy_root+"/velocity.toml")
+                  if velocity and velocity.returncode==0:
+                      mode=re.search(r"(?m)^\s*player-info-forwarding-mode\s*=\s*['\"]([^'\"]*)",velocity.stdout)
+                      secret=re.search(r"(?m)^\s*forwarding-secret\s*=\s*['\"]([^'\"]*)",velocity.stdout)
+                      report.append("Velocity forwarding mode: "+(mode.group(1) if mode else "not found")+"; forwarding secret configured: "+("yes" if secret and secret.group(1) else "no"))
+                  else: report.append("Velocity forwarding config: unavailable")
+                  paper_fields={}
+                  for rel in ("config/paper-global.yml","paper.yml"):
+                      raw=run("cat",root+"/"+rel)
+                      if not raw or raw.returncode: continue
+                      stack=[]
+                      for line in raw.stdout.splitlines():
+                          if not line.strip() or line.lstrip().startswith("#"): continue
+                          match=re.match(r"^(\s*)([A-Za-z0-9_-]+)\s*:\s*(.*?)\s*$",line)
+                          if not match: continue
+                          indent=len(match.group(1)); key=match.group(2); value=match.group(3)
+                          while stack and stack[-1][0]>=indent: stack.pop()
+                          path=".".join([x[1] for x in stack]+[key])
+                          if not value:
+                              stack.append((indent,key)); continue
+                          value=value.split("#",1)[0].strip().strip("'\"")
+                          if path in ("proxies.velocity.enabled","proxies.velocity.online-mode","proxies.velocity.secret","proxies.bungee-cord.online-mode","proxies.bungee-cord.enabled","proxies.proxy-protocol"):
+                              paper_fields[path]=value
+                      if paper_fields: break
+                  if paper_fields:
+                      v_secret=secret.group(1) if velocity and velocity.returncode==0 and secret else ""
+                      p_secret=paper_fields.get("proxies.velocity.secret","")
+                      match="yes" if v_secret and p_secret and v_secret==p_secret else ("no" if v_secret and p_secret else "not comparable")
+                      report.append("Lobby Paper proxy settings: velocity.enabled="+paper_fields.get("proxies.velocity.enabled","not found")+", velocity.online-mode="+paper_fields.get("proxies.velocity.online-mode","not found")+", bungee-cord.online-mode="+paper_fields.get("proxies.bungee-cord.online-mode","not found")+", proxy-protocol="+paper_fields.get("proxies.proxy-protocol","not found")+"; Velocity/Paper forwarding secrets match: "+match)
+                  else: report.append("Lobby Paper proxy settings: no recognized forwarding keys found")
+                  authme=run("cat",root+"/plugins/AuthMe/config.yml")
+                  if authme and authme.returncode==0:
+                      hook_lines=[]
+                      for line in authme.stdout.splitlines():
+                          item=re.match(r"^\s*([A-Za-z0-9_-]*(?:bungee|velocity|proxy|forward)[A-Za-z0-9_-]*)\s*:\s*(true|false)\s*$",line,re.I)
+                          if item: hook_lines.append(item.group(1)+"="+item.group(2).lower())
+                      report.append("AuthMe proxy/forwarding boolean settings: "+(", ".join(hook_lines[:20]) if hook_lines else "none found"))
               if name in ("Lobby","Velocity"):
                   matches=run("grep","-RIlE","--include=*.yml","--include=*.yaml","--include=*.toml","--include=*.properties","--include=*.json","maintenance|mentenan|whitelist|maxRegPerIp",root+"/plugins",root+"/velocity.toml",root+"/server.properties")
                   paths=matches.stdout.splitlines() if matches and matches.returncode==0 else []

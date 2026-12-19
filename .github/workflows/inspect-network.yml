@@ -83,6 +83,11 @@ on:
         required: false
         type: boolean
         default: false
+      hide_oneblock_plugin_list:
+        description: Back up and deny the explicit OneBlock LuckPerms grant that exposes /plugins, then restart and verify OneBlock
+        required: false
+        type: boolean
+        default: false
       rollback_tab_ping_spoof:
         description: Restore backed-up TAB configs and restart affected backends
         required: false
@@ -1607,6 +1612,9 @@ jobs:
               aliases=run("cat",root+"/commands.yml")
               alias_lines=[line.strip() for line in aliases.stdout.splitlines() if re.search(r"^\s*(pl|plugins)\s*:|bukkit\.command\.plugins",line,re.I)] if aliases and aliases.returncode==0 else []
               report.append("Explicit /pl or /plugins aliases in commands.yml: "+(", ".join(alias_lines[:20]) if alias_lines else "none found"))
+              perm_files=run("grep","-RIlE","--include=*.yml","--include=*.json","bukkit\.command\.plugins|minecraft\.command\.plugins",root+"/plugins/LuckPerms",root+"/permissions.yml")
+              perm_paths=perm_files.stdout.splitlines() if perm_files and perm_files.returncode==0 else []
+              report.append("Local LuckPerms/permissions.yml files with explicit /plugins permission: "+str({"user":sum("/users/" in x for x in perm_paths),"group":sum("/groups/" in x for x in perm_paths),"other":sum("/users/" not in x and "/groups/" not in x for x in perm_paths)}))
               if name=="OneBlock":
                   if aliases and aliases.returncode==0:
                       command_rows=aliases.stdout.splitlines(); selected=[]
@@ -1944,6 +1952,123 @@ jobs:
           summary="\n".join(report)
           payload=json.dumps({"name":"oneblock-command-alias-fix","head_sha":os.environ["SHA"],"status":"completed","conclusion":conclusion,"output":{"title":"OneBlock GUI Command Alias Repair","summary":"```text\n"+summary[:12000]+"\n```"}}).encode()
           req=urllib.request.Request(f"https://api.github.com/repos/{os.environ['REPO']}/check-runs",data=payload,headers={"Authorization":f"Bearer {os.environ['GH_TOKEN']}","Accept":"application/vnd.github+json","Content-Type":"application/json","User-Agent":"mcbot-oneblock-alias-repair"},method="POST")
+          urllib.request.urlopen(req,timeout=20).read()
+          if conclusion!="success": raise SystemExit(1)
+          PY
+
+  hide_oneblock_plugin_list:
+    if: ${{ inputs.hide_oneblock_plugin_list == true }}
+    runs-on: self-hosted
+    timeout-minutes: 15
+    steps:
+      - name: Back up and deny the explicit OneBlock plugin-list grant, restart and verify
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+        run: |
+          python3 - <<'PY'
+          import os,subprocess,json,urllib.request,time,re,datetime
+          cid="12962e8c-2b72-4100-85a4-eea0b44d5b70"
+          root=f"/var/lib/pterodactyl/volumes/{cid}"
+          lp_root=root+"/plugins/LuckPerms"
+          nodes={"bukkit.command.plugins","minecraft.command.plugins"}
+          report=[]; conclusion="failure"; target_path=""; original=None; backup=""; changed=False; restart_attempted=False
+          def sudo(*args,input=None,timeout=30):
+              return subprocess.run(["sudo","-n",*args],input=input,capture_output=True,text=True,timeout=timeout)
+          def walk(obj,fn):
+              if isinstance(obj,dict):
+                  fn(obj)
+                  for value in obj.values(): walk(value,fn)
+              elif isinstance(obj,list):
+                  for value in obj: walk(value,fn)
+          def boot_ok(old_started,old_start_line):
+              for _ in range(80):
+                  state=sudo("docker","inspect","-f","{{.State.Status}} {{.State.StartedAt}}",cid)
+                  logs=sudo("tail","-n","5000",root+"/logs/latest.log")
+                  if state.returncode==0 and logs.returncode==0:
+                      current,started=state.stdout.strip().split(" ",1)
+                      starts=list(re.finditer(r"Starting minecraft server version",logs.stdout))
+                      dones=list(re.finditer(r"Done \(.*For help, type",logs.stdout))
+                      if current=="running" and started!=old_started and starts and dones and dones[-1].start()>starts[-1].start():
+                          latest=logs.stdout[starts[-1].start():]
+                          if not latest.splitlines() or latest.splitlines()[0].strip()==old_start_line: time.sleep(3); continue
+                          if re.search(r"Error occurred while enabling LuckPerms",latest,re.I): return False,latest
+                          return True,latest
+                  time.sleep(3)
+              return False,""
+          try:
+              state=sudo("docker","inspect","-f","{{.State.Status}} {{.State.StartedAt}}",cid)
+              if state.returncode or not state.stdout.strip().startswith("running "): raise RuntimeError("OneBlock is not running; no files changed")
+              old_started=state.stdout.strip().split(" ",1)[1]
+              old_log=sudo("tail","-n","5000",root+"/logs/latest.log")
+              starts=list(re.finditer(r"Starting minecraft server version",old_log.stdout)) if old_log.returncode==0 else []
+              old_start_line=old_log.stdout[starts[-1].start():].splitlines()[0].strip() if starts else ""
+              listing=sudo("find",lp_root,"-type","f","-path","*/users/*.json","-print")
+              if listing.returncode: raise RuntimeError("LuckPerms user JSON data could not be listed")
+              matches=[]
+              def find_true_permission(obj):
+                  def check(row):
+                      if row.get("permission") in nodes and row.get("value") is True: matches.append(row)
+                  walk(obj,check)
+              sources={}
+              for path in listing.stdout.splitlines():
+                  data=sudo("cat",path)
+                  if data.returncode: raise RuntimeError("Could not read LuckPerms user data")
+                  try: parsed=json.loads(data.stdout)
+                  except Exception: continue
+                  before=len(matches); find_true_permission(parsed)
+                  if len(matches)>before: sources[path]=parsed
+              if sum(len([x for x in matches if x]) for _ in [0])!=1 or len(sources)!=1:
+                  raise RuntimeError(f"Expected exactly one explicit positive plugin-list grant in one local user file; found {len(matches)} grants across {len(sources)} files")
+              target_path,next_data=next(iter(sources.items()))
+              original=sudo("cat",target_path).stdout
+              parsed=json.loads(original); changed_count=[0]
+              def deny(row):
+                  if row.get("permission") in nodes and row.get("value") is True:
+                      row["value"]=False; changed_count[0]+=1
+              walk(parsed,deny)
+              if changed_count[0]!=1: raise RuntimeError("Permission grant changed during audit; no files written")
+              updated=json.dumps(parsed,ensure_ascii=False,indent=2)+"\n"
+              stamp=datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%d-%H%M%S")
+              backup=f"/var/lib/pterodactyl/backups/mcbot-oneblock-hide-plugin-list-{stamp}/"+os.path.basename(target_path)
+              if sudo("mkdir","-p",os.path.dirname(backup)).returncode: raise RuntimeError("Could not create backup directory; no files changed")
+              if sudo("cp","-a",target_path,backup).returncode: raise RuntimeError("Could not back up LuckPerms user data; no files changed")
+              result=sudo("tee",target_path,input=updated,timeout=20)
+              if result.returncode: raise RuntimeError("Could not write LuckPerms user data")
+              changed=True
+              verify=json.loads(sudo("cat",target_path).stdout); values=[]
+              def verify_node(row):
+                  if row.get("permission") in nodes: values.append(row.get("value"))
+              walk(verify,verify_node)
+              if values!=[False]: raise RuntimeError("Explicit plugin-list permission denial failed read-back")
+              print(f"Backed up affected LuckPerms user JSON to {backup}; explicit plugin-list node is now false.",flush=True)
+              restart_attempted=True
+              rr=sudo("docker","restart",cid,timeout=180)
+              if rr.returncode: raise RuntimeError("OneBlock restart command failed")
+              print("OneBlock restart issued; verifying a fresh Paper boot.",flush=True)
+              ready,latest=boot_ok(old_started,old_start_line)
+              if not ready: raise RuntimeError("OneBlock boot or LuckPerms load could not be verified")
+              report=["Changed the one explicit positive LuckPerms grant for bukkit.command.plugins to false.",f"Backed up affected user JSON: {backup}","OneBlock is running and a fresh Paper Done line was verified.","No maintenance mode or whitelist was applied."]
+              conclusion="success"
+          except Exception as exc:
+              report.append(f"ERROR: {type(exc).__name__}: {exc}")
+              if backup: report.append(f"Backup: {backup}")
+              if changed and original is not None:
+                  restore=sudo("tee",target_path,input=original,timeout=20)
+                  report.append("Restored original LuckPerms user JSON: "+("yes" if restore.returncode==0 else "FAILED"))
+                  if restore.returncode==0 and restart_attempted:
+                      state=sudo("docker","inspect","-f","{{.State.StartedAt}}",cid)
+                      before=state.stdout.strip() if state.returncode==0 else ""
+                      logs=sudo("tail","-n","5000",root+"/logs/latest.log")
+                      markers=list(re.finditer(r"Starting minecraft server version",logs.stdout)) if logs.returncode==0 else []
+                      old_line=logs.stdout[markers[-1].start():].splitlines()[0].strip() if markers else ""
+                      rr=sudo("docker","restart",cid,timeout=180)
+                      restored,_=boot_ok(before,old_line) if rr.returncode==0 else (False,"")
+                      report.append("Rollback Paper boot: "+("verified" if restored else "not verified"))
+          summary="\n".join(report)
+          payload=json.dumps({"name":"oneblock-plugin-list-permission-fix","head_sha":os.environ["SHA"],"status":"completed","conclusion":conclusion,"output":{"title":"OneBlock /plugins Permission Fix","summary":"```text\n"+summary[:12000]+"\n```"}}).encode()
+          req=urllib.request.Request(f"https://api.github.com/repos/{os.environ['REPO']}/check-runs",data=payload,headers={"Authorization":f"Bearer {os.environ['GH_TOKEN']}","Accept":"application/vnd.github+json","Content-Type":"application/json","User-Agent":"mcbot-oneblock-plugin-list-permission"},method="POST")
           urllib.request.urlopen(req,timeout=20).read()
           if conclusion!="success": raise SystemExit(1)
           PY

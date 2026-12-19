@@ -73,8 +73,8 @@ on:
         required: false
         type: boolean
         default: false
-      disable_authme_account_display:
-        description: Back up and hide AuthMe's IP-based account association message on Lobby without restarting
+      grant_survival_hat:
+        description: Grant Tonela EssentialsX /hat permission on Survival without restarting
         required: false
         type: boolean
         default: false
@@ -1744,85 +1744,6 @@ jobs:
           urllib.request.urlopen(req,timeout=20).read()
           PY
 
-  disable_authme_account_display:
-    if: ${{ inputs.disable_authme_account_display == true }}
-    runs-on: self-hosted
-    timeout-minutes: 5
-    steps:
-      - name: Back up and disable AuthMe IP-based account list on Lobby without restart
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          REPO: ${{ github.repository }}
-          SHA: ${{ github.sha }}
-        run: |
-          python3 - <<'PY'
-          import os,subprocess,json,urllib.request,re,time,signal,datetime
-          cid="df7b528b-6e27-4f9a-86be-d9fc813b7a81"
-          root=f"/var/lib/pterodactyl/volumes/{cid}"
-          config_path=root+"/plugins/AuthMe/config.yml"
-          backup=""; changed=False; report=[]; conclusion="failure"
-          def sudo(*args,input=None,timeout=20):
-              return subprocess.run(["sudo","-n",*args],input=input,capture_output=True,text=True,timeout=timeout)
-          def console_reload():
-              proc=None
-              try:
-                  proc=subprocess.Popen(["sudo","-n","docker","attach","--sig-proxy=false",cid],stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,start_new_session=True)
-                  proc.stdin.write(b"authme reload\n"); proc.stdin.flush()
-                  time.sleep(5)
-                  os.killpg(proc.pid,signal.SIGTERM)
-                  output,_=proc.communicate(timeout=3)
-                  text=re.sub(r"\x1b\[[0-9;]*m","",output.decode("utf-8","replace"))
-                  return bool(re.search(r"configuration and database have been reloaded correctly|reincarcat[^\n]{0,80}corect|reîncărcat[^\n]{0,80}corect",text,re.I))
-              except Exception:
-                  if proc is not None:
-                      try: os.killpg(proc.pid,signal.SIGKILL)
-                      except Exception: pass
-                  return False
-          try:
-              state=sudo("docker","inspect","-f","{{.State.Status}} {{.State.StartedAt}}",cid)
-              if state.returncode or not state.stdout.strip().startswith("running "): raise RuntimeError("Lobby is not running; no files changed")
-              old_started=state.stdout.strip().split(" ",1)[1]
-              read=sudo("cat",config_path)
-              if read.returncode: raise RuntimeError("AuthMe config not readable; no files changed")
-              original=read.stdout
-              enabled=list(re.finditer(r"(?m)^(\s*displayOtherAccounts\s*:\s*)true(\s*(?:#.*)?)$",original,re.I))
-              disabled=list(re.finditer(r"(?m)^\s*displayOtherAccounts\s*:\s*false\s*(?:#.*)?$",original,re.I))
-              if len(enabled)==1 and not disabled:
-                  updated=re.sub(r"(?m)^(\s*displayOtherAccounts\s*:\s*)true(\s*(?:#.*)?)$",r"\g<1>false\g<2>",original,count=1,flags=re.I)
-                  stamp=datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%d-%H%M%S")
-                  backup=f"/var/lib/pterodactyl/backups/authme-hide-account-list-{stamp}/AuthMe-config.yml"
-                  if sudo("mkdir","-p",os.path.dirname(backup)).returncode or sudo("cp","-a",config_path,backup).returncode: raise RuntimeError("Could not make AuthMe backup; no files changed")
-                  write=sudo("tee",config_path,input=updated)
-                  verify=sudo("cat",config_path)
-                  if write.returncode or verify.returncode or verify.stdout!=updated: raise RuntimeError("Could not verify AuthMe config write")
-                  changed=True
-              elif len(disabled)==1 and not enabled:
-                  report.append("AuthMe displayOtherAccounts is already false on disk.")
-              else:
-                  raise RuntimeError(f"Expected exactly one displayOtherAccounts true/false key; true={len(enabled)}, false={len(disabled)}; no files changed")
-              if backup: report.append("Backup: "+backup)
-              reloaded=console_reload()
-              current=sudo("docker","inspect","-f","{{.State.Status}} {{.State.StartedAt}}",cid)
-              same_process=bool(current and current.returncode==0 and current.stdout.strip()=="running "+old_started)
-              verify=sudo("cat",config_path)
-              file_off=bool(verify and verify.returncode==0 and re.search(r"(?m)^\s*displayOtherAccounts\s*:\s*false\s*(?:#.*)?$",verify.stdout,re.I))
-              if not file_off: raise RuntimeError("AuthMe display setting read-back failed")
-              report.append("AuthMe setting: displayOtherAccounts=false (player-facing IP account list hidden in config).")
-              report.append("AuthMe live reload: "+("confirmed" if reloaded else "not confirmed by Lobby console; file change is saved and will apply on the next successful AuthMe reload/restart"))
-              report.append("Lobby process unchanged: "+("yes" if same_process else "no/unverified"))
-              report.append("No Lobby restart or player kick was issued; Survival was not touched.")
-              conclusion="success"
-          except Exception as exc:
-              report.append(f"ERROR: {type(exc).__name__}: {exc}")
-              if backup: report.append("Backup: "+backup)
-              if changed: report.append("The saved config change was retained; no restart was issued.")
-          summary="\n".join(report)
-          payload=json.dumps({"name":"disable-authme-account-display","head_sha":os.environ["SHA"],"status":"completed","conclusion":conclusion,"output":{"title":"Lobby AuthMe Account Display","summary":"```text\n"+summary[:12000]+"\n```"}}).encode()
-          req=urllib.request.Request(f"https://api.github.com/repos/{os.environ['REPO']}/check-runs",data=payload,headers={"Authorization":f"Bearer {os.environ['GH_TOKEN']}","Accept":"application/vnd.github+json","Content-Type":"application/json","User-Agent":"mcbot-disable-authme-account-display"},method="POST")
-          urllib.request.urlopen(req,timeout=20).read()
-          if conclusion!="success": raise SystemExit(1)
-          PY
-
   raise_authme_registration_cap:
     if: ${{ inputs.fix_lobby_registration_limit == true }}
     runs-on: self-hosted
@@ -2731,4 +2652,110 @@ jobs:
           req=urllib.request.Request(f"https://api.github.com/repos/{os.environ['REPO']}/check-runs",data=payload,headers={"Authorization":f"Bearer {os.environ['GH_TOKEN']}","Accept":"application/vnd.github+json","Content-Type":"application/json","User-Agent":"mcbot-spark-background-profiler-tuning"},method="POST")
           urllib.request.urlopen(req,timeout=20).read()
           if conclusion!="success": raise SystemExit(1)
+          PY
+
+  grant_survival_hat:
+    if: ${{ inputs.grant_survival_hat == true }}
+    runs-on: self-hosted
+    timeout-minutes: 4
+    steps:
+      - name: Grant essentials.hat to Tonela on Survival without restarting
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+        run: |
+          python3 - <<'PY'
+          import os, re, json, time, signal, subprocess, urllib.request
+          cid = "b0b4d978-4dbe-494d-be90-97913fcc3d78"
+          root = f"/var/lib/pterodactyl/volumes/{cid}"
+          config = root + "/plugins/LuckPerms/config.yml"
+          player = "Tonela"
+          permission = "essentials.hat"
+          report = []
+          conclusion = "failure"
+
+          def sudo(*args, timeout=20):
+              return subprocess.run(["sudo", "-n", *args], capture_output=True, text=True, timeout=timeout)
+
+          def send_command(text):
+              proc = None
+              try:
+                  proc = subprocess.Popen(["sudo", "-n", "docker", "attach", "--sig-proxy=false", cid],
+                      stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True)
+                  proc.stdin.write(text.encode("utf-8") + b"\n")
+                  proc.stdin.flush()
+                  time.sleep(3)
+                  os.killpg(proc.pid, signal.SIGTERM)
+                  output, _ = proc.communicate(timeout=3)
+                  output = re.sub(r"\x1b\[[0-9;]*m", "", output.decode("utf-8", "replace"))
+                  return output
+              except Exception:
+                  if proc is not None:
+                      try: os.killpg(proc.pid, signal.SIGKILL)
+                      except Exception: pass
+                  return ""
+
+          try:
+              state = sudo("docker", "inspect", "-f", "{{.State.Status}} {{.State.StartedAt}}", cid)
+              if state.returncode or not state.stdout.strip().startswith("running "):
+                  raise RuntimeError("Survival nu este pornit; nu s-a schimbat nimic")
+              old_started = state.stdout.strip().split(" ", 1)[1]
+              stdin_state = sudo("docker", "inspect", "-f", "{{.Config.OpenStdin}} {{.Config.Tty}}", cid)
+              if stdin_state.returncode or stdin_state.stdout.strip() != "true true":
+                  raise RuntimeError("Consola Survival nu este disponibilă; nu s-a schimbat nimic")
+              cfg = sudo("cat", config)
+              if cfg.returncode:
+                  raise RuntimeError("Nu pot citi configurația LuckPerms; nu s-a schimbat nimic")
+              storage_match = re.search(r"(?m)^\s*storage-method\s*:\s*([A-Za-z0-9_-]+)", cfg.stdout)
+              server_match = re.search(r"(?m)^\s*server\s*:\s*['\"]?([A-Za-z0-9_.-]+)", cfg.stdout)
+              storage = storage_match.group(1).lower() if storage_match else "unknown"
+              server_name = server_match.group(1) if server_match else "unknown"
+              local_storage = storage in {"json", "h2", "sqlite", "sqlite3"}
+              if not local_storage and server_name.lower() not in {"survival", "survival1", "survival-server"}:
+                  raise RuntimeError(f"LuckPerms folosește stocare partajată cu context server='{server_name}'; opresc pentru a nu acorda permisiunea pe toată rețeaua")
+              command = f"lp user {player} permission set {permission} true"
+              if not local_storage:
+                  command += " server=survival"
+              response = send_command(command)
+              check = send_command(f"lp user {player} permission check {permission}" + (" server=survival" if not local_storage else ""))
+              current = sudo("docker", "inspect", "-f", "{{.State.Status}} {{.State.StartedAt}}", cid)
+              same_process = bool(current and current.returncode == 0 and current.stdout.strip() == "running " + old_started)
+              response_text = (response + "\n" + check).lower()
+              verified_by_console = permission.lower() in response_text and bool(re.search(r"\b(true|has permission|permission is set|successfully)\b", response_text))
+              verified_by_json = False
+              if storage == "json":
+                  listing = sudo("find", root + "/plugins/LuckPerms", "-type", "f", "-path", "*/users/*.json", "-print")
+                  if listing.returncode == 0:
+                      for path in listing.stdout.splitlines():
+                          data = sudo("cat", path)
+                          if data.returncode: continue
+                          try: doc = json.loads(data.stdout)
+                          except Exception: continue
+                          if str(doc.get("name", "")).lower() != player.lower(): continue
+                          def walk(obj):
+                              if isinstance(obj, dict):
+                                  yield obj
+                                  for value in obj.values(): yield from walk(value)
+                              elif isinstance(obj, list):
+                                  for value in obj: yield from walk(value)
+                          for row in walk(doc):
+                              if row.get("permission") == permission and row.get("value") is True:
+                                  contexts = row.get("contexts", {})
+                                  if local_storage or contexts.get("server") == "survival": verified_by_json = True
+              if not same_process:
+                  raise RuntimeError("Starea procesului Survival s-a schimbat; verificarea a fost oprită")
+              report.append(f"Permisiune cerută: {permission}=true pentru {player}, numai pe Survival.")
+              report.append(f"LuckPerms storage={storage}; server-context={server_name}.")
+              report.append("Verificare persistentă: " + ("confirmată" if verified_by_json else "verificare console: " + ("confirmată" if verified_by_console else "fără răspuns confirmabil")))
+              report.append("Survival a rămas pornit cu același proces; fără restart/deconectări. Alte servere nu au fost modificate.")
+              conclusion = "success" if verified_by_json or verified_by_console else "failure"
+          except Exception as exc:
+              report.append(f"ERROR: {type(exc).__name__}: {exc}")
+          summary = "\n".join(report)
+          payload = json.dumps({"name":"grant-survival-essentials-hat","head_sha":os.environ["SHA"],"status":"completed","conclusion":conclusion,"output":{"title":"Grant /hat to Tonela on Survival","summary":"```text\n"+summary[:10000]+"\n```"}}).encode()
+          req = urllib.request.Request(f"https://api.github.com/repos/{os.environ['REPO']}/check-runs", data=payload,
+              headers={"Authorization":f"Bearer {os.environ['GH_TOKEN']}","Accept":"application/vnd.github+json","Content-Type":"application/json","User-Agent":"mcbot-survival-hat-grant"}, method="POST")
+          urllib.request.urlopen(req, timeout=20).read()
+          if conclusion != "success": raise SystemExit(1)
           PY

@@ -43,6 +43,16 @@ on:
         required: false
         type: boolean
         default: false
+      apply_tab_ping_spoof:
+        description: Back up TAB config, spoof tab-list ping to 0 on TAB-enabled backends, and restart those servers
+        required: false
+        type: boolean
+        default: false
+      rollback_tab_ping_spoof:
+        description: Restore backed-up TAB configs and restart affected backends
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   checks: write
@@ -701,7 +711,7 @@ jobs:
           out=[]
           for name,ident in volumes.items():
               root=f"/var/lib/pterodactyl/volumes/{ident}/plugins"
-              found=sudo("find",root,"-maxdepth","1","-type","f","-iname","*.jar","-printf","%f\\n")
+              found=sudo("find",root,"-maxdepth","1","-type","f","-iname","*.jar","-printf","%f\n")
               jars=[x for x in found.stdout.splitlines() if re.search(r"(^|[-_.])tab([-. _]|$)",x,re.I)]
               out.append(f"{name}: TAB jars="+(", ".join(jars) if jars else "none found"))
               for plugin in ("TAB","tab"):
@@ -711,16 +721,153 @@ jobs:
                       lines=r.stdout.splitlines()
                       selected=[]; inside=False; base=None
                       for i,line in enumerate(lines):
-                          if re.match(r"^ping-spoof\\s*:",line):
+                          if re.match(r"^ping-spoof\s*:",line):
                               inside=True; base=len(line)-len(line.lstrip()); selected.append(line.strip()); continue
                           if inside and line.strip() and not line.lstrip().startswith("#"):
                               indent=len(line)-len(line.lstrip())
                               if indent<=base: break
-                              if re.match(r"^\\s*(enabled|value)\\s*:",line): selected.append(line.strip())
+                              if re.match(r"^\s*(enabled|value)\s*:",line): selected.append(line.strip())
                       out.append(f"{name}: TAB ping-spoof config="+(", ".join(selected) if selected else "section absent or no enabled/value keys"))
                       break
-          summary="\\n".join(out)
-          payload=json.dumps({"name":"tab-ping-spoof-readonly-audit","head_sha":os.environ["SHA"],"status":"completed","conclusion":"success","output":{"title":"Read-Only TAB Ping Spoof Audit","summary":"```text\\n"+summary+"\\n```"}}).encode()
+          summary="\n".join(out)
+          payload=json.dumps({"name":"tab-ping-spoof-readonly-audit","head_sha":os.environ["SHA"],"status":"completed","conclusion":"success","output":{"title":"Read-Only TAB Ping Spoof Audit","summary":"```text\n"+summary+"\n```"}}).encode()
           req=urllib.request.Request(f"https://api.github.com/repos/{os.environ['REPO']}/check-runs",data=payload,headers={"Authorization":f"Bearer {os.environ['GH_TOKEN']}","Accept":"application/vnd.github+json","Content-Type":"application/json","User-Agent":"mcbot-tab-ping-audit"},method="POST")
           urllib.request.urlopen(req,timeout=20).read()
+          PY
+
+  apply_tab_ping_spoof:
+    if: ${{ inputs.apply_tab_ping_spoof == true }}
+    needs: [wait_for_survival]
+    runs-on: self-hosted
+    timeout-minutes: 8
+    steps:
+      - name: Back up TAB configs, set tab-list ping to zero, and restart TAB backends
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+        run: |
+          python3 - <<'PY'
+          import os,subprocess,json,urllib.request,time,re
+          def sudo(*args,timeout=30,input=None): return subprocess.run(["sudo","-n",*args],input=input,capture_output=True,text=True,timeout=timeout)
+          targets={"Lobby":"df7b528b-6e27-4f9a-86be-d9fc813b7a81","Survival":"b0b4d978-4dbe-494d-be90-97913fcc3d78","OneBlock":"12962e8c-2b72-4100-85a4-eea0b44d5b70"}
+          state="/var/lib/pterodactyl/backups/tab-ping-spoof-state.json"
+          stamp=time.strftime("%Y%m%d-%H%M%S")
+          backup_dir=f"/var/lib/pterodactyl/backups/tab-ping-spoof-{stamp}"
+          report=[]; conclusion="failure"; changed=[]; restarted=[]
+          try:
+              if sudo("test","-e",state).returncode==0: raise RuntimeError("Existing TAB-spoof backup state found; roll it back before reapplying")
+              mkdir=sudo("mkdir","-p",backup_dir)
+              if mkdir.returncode: raise RuntimeError("Could not create config backup directory")
+              manifest={"backup_dir":backup_dir,"targets":{}}
+              # Preflight and back up every target before changing any file.
+              for name,cid in targets.items():
+                  root=f"/var/lib/pterodactyl/volumes/{cid}"
+                  jars=sudo("find",root+"/plugins","-maxdepth","1","-type","f","-iname","TAB*.jar","-printf","%f\n")
+                  if jars.returncode or not jars.stdout.strip(): raise RuntimeError(f"TAB plugin not found on {name}; no configs changed")
+                  config=root+"/plugins/TAB/config.yml"
+                  original=sudo("cat",config)
+                  if original.returncode: raise RuntimeError(f"Could not read {name} TAB config")
+                  if re.search(r"(?m)^ping-spoof\s*:",original.stdout): raise RuntimeError(f"{name} already has ping-spoof section; refusing to overwrite it")
+                  bpath=f"{backup_dir}/{name.lower()}-TAB-config.yml"
+                  cp=sudo("cp","-a",config,bpath)
+                  if cp.returncode: raise RuntimeError(f"Could not back up {name} TAB config")
+                  manifest["targets"][name]={"container":cid,"config":config,"backup":bpath}
+              saved=sudo("tee",state,input=json.dumps(manifest),timeout=10)
+              if saved.returncode: raise RuntimeError("Could not write rollback metadata")
+              for name,data in manifest["targets"].items():
+                  config=data["config"]
+                  original=sudo("cat",config).stdout
+                  new=original+("" if original.endswith("\n") else "\n")+"\nping-spoof:\n  enabled: true\n  value: 0\n"
+                  wr=sudo("tee",config,input=new)
+                  if wr.returncode: raise RuntimeError(f"Could not update {name} TAB config")
+                  changed.append(name)
+                  verify=sudo("cat",config).stdout
+                  if not re.search(r"(?ms)^ping-spoof:\s*\n  enabled:\s*true\s*\n  value:\s*0\s*$",verify): raise RuntimeError(f"{name} config verification failed")
+              for name,data in manifest["targets"].items():
+                  r=sudo("docker","restart",data["container"],timeout=90)
+                  if r.returncode: raise RuntimeError(f"Could not restart {name} backend")
+                  restarted.append(name)
+                  ready=False
+                  root=f"/var/lib/pterodactyl/volumes/{data['container']}"
+                  for _ in range(45):
+                      st=sudo("docker","inspect","-f","{{.State.Status}}",data["container"])
+                      log=sudo("cat",root+"/logs/latest.log").stdout
+                      starts=list(re.finditer(r"Starting minecraft server version",log))
+                      dones=list(re.finditer(r"Done \\(.*For help, type",log))
+                      if st.returncode==0 and st.stdout.strip()=="running" and starts and dones and dones[-1].start()>starts[-1].start():
+                          ready=True; break
+                      time.sleep(2)
+                  if not ready: raise RuntimeError(f"{name} did not reach Paper Done after restart")
+              report=["Enabled TAB ping-spoof display value 0 on Lobby, Survival, and OneBlock", "Real network RTT and server-side ping measurement are unchanged; this only hides the true ping in TAB's player list", f"Backups: {backup_dir}", "Each affected backend was restarted; TAB is not installed on Velocity or BoxPvP, so those surfaces are unchanged", "Rollback: run this workflow with rollback_tab_ping_spoof=true"]
+              conclusion="success"
+          except Exception as e:
+              report.append(f"ERROR: {type(e).__name__}: {e}")
+              # Restore all configs that may have been touched; then restart containers already restarted.
+              for name in changed:
+                  data=manifest["targets"].get(name,{})
+                  if data.get("backup"):
+                      sudo("cp","-a",data["backup"],data["config"])
+              for name in restarted:
+                  cid=targets[name]
+                  sudo("docker","restart",cid,timeout=90)
+              sudo("rm","-f",state)
+              if changed: report.append("Best-effort config rollback completed; restarted backends attempted")
+          summary="\n".join(report)
+          payload=json.dumps({"name":"tab-ping-spoof-apply-report","head_sha":os.environ["SHA"],"status":"completed","conclusion":conclusion,"output":{"title":"TAB Display Ping Spoof Apply Report","summary":"```text\n"+summary+"\n```"}}).encode()
+          req=urllib.request.Request(f"https://api.github.com/repos/{os.environ['REPO']}/check-runs",data=payload,headers={"Authorization":f"Bearer {os.environ['GH_TOKEN']}","Accept":"application/vnd.github+json","Content-Type":"application/json","User-Agent":"mcbot-tab-ping-spoof"},method="POST")
+          urllib.request.urlopen(req,timeout=20).read()
+          if conclusion!="success": raise SystemExit(1)
+          PY
+
+  rollback_tab_ping_spoof:
+    if: ${{ inputs.rollback_tab_ping_spoof == true }}
+    runs-on: self-hosted
+    timeout-minutes: 8
+    steps:
+      - name: Restore backed-up TAB configs and restart backends
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+        run: |
+          python3 - <<'PY'
+          import os,subprocess,json,urllib.request,time
+          def sudo(*args,timeout=30): return subprocess.run(["sudo","-n",*args],capture_output=True,text=True,timeout=timeout)
+          state="/var/lib/pterodactyl/backups/tab-ping-spoof-state.json"
+          report=[]; conclusion="failure"
+          try:
+              r=sudo("cat",state)
+              if r.returncode: raise RuntimeError("No TAB ping-spoof backup state found")
+              manifest=json.loads(r.stdout)
+              base=manifest.get("backup_dir","")
+              if not base.startswith("/var/lib/pterodactyl/backups/tab-ping-spoof-"): raise RuntimeError("Backup directory failed safety validation")
+              restored=[]
+              for name,data in manifest.get("targets",{}).items():
+                  if name not in ("Lobby","Survival","OneBlock"): raise RuntimeError("Unexpected backend in rollback metadata")
+                  if not data.get("config","").startswith("/var/lib/pterodactyl/volumes/") or not data.get("backup","").startswith(base+"/"): raise RuntimeError("Config/backup path failed safety validation")
+                  cp=sudo("cp","-a",data["backup"],data["config"])
+                  if cp.returncode: raise RuntimeError(f"Could not restore {name} TAB config")
+                  restored.append(name)
+              for name in restored:
+                  cid=manifest["targets"][name]["container"]
+                  rr=sudo("docker","restart",cid,timeout=90)
+                  if rr.returncode: raise RuntimeError(f"Could not restart {name} after rollback")
+                  ok=False
+                  for _ in range(30):
+                      st=sudo("docker","inspect","-f","{{.State.Status}}",cid)
+                      if st.returncode==0 and st.stdout.strip()=="running": ok=True; break
+                      time.sleep(2)
+                  if not ok: raise RuntimeError(f"{name} container not running after rollback")
+              rm=sudo("rm","-f",state)
+              if rm.returncode: raise RuntimeError("Configs restored but could not clear rollback state")
+              report=["Restored backed-up TAB configs on: "+", ".join(restored),"Restarted each affected backend; backup files retained"]
+              conclusion="success"
+          except Exception as e:
+              report.append(f"ERROR: {type(e).__name__}: {e}")
+          summary="\n".join(report)
+          payload=json.dumps({"name":"tab-ping-spoof-rollback-report","head_sha":os.environ["SHA"],"status":"completed","conclusion":conclusion,"output":{"title":"TAB Ping Display Rollback Report","summary":"```text\n"+summary+"\n```"}}).encode()
+          req=urllib.request.Request(f"https://api.github.com/repos/{os.environ['REPO']}/check-runs",data=payload,headers={"Authorization":f"Bearer {os.environ['GH_TOKEN']}","Accept":"application/vnd.github+json","Content-Type":"application/json","User-Agent":"mcbot-tab-ping-spoof-rollback"},method="POST")
+          urllib.request.urlopen(req,timeout=20).read()
+          if conclusion!="success": raise SystemExit(1)
           PY

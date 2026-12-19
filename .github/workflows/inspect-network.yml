@@ -1441,7 +1441,7 @@ jobs:
         run: |
           python3 - <<'PY'
           import os,subprocess,json,urllib.request,time,re
-          targets={"Lobby":"df7b528b-6e27-4f9a-86be-d9fc813b7a81","Survival":"b0b4d978-4dbe-494d-be90-97913fcc3d78","OneBlock":"12962e8c-2b72-4100-85a4-eea0b44d5b70"}
+          targets={"Lobby":"df7b528b-6e27-4f9a-86be-d9fc813b7a81","OneBlock":"12962e8c-2b72-4100-85a4-eea0b44d5b70"}
           state="/var/lib/pterodactyl/backups/mcbot-spark-background-profiler-state.json"
           report=[]; conclusion="failure"; touched=[]; restarted=[]; state_created=False; state_preexisting=False; state_original=None
           def sudo(*args,input=None,timeout=30):

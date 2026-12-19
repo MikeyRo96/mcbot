@@ -171,24 +171,32 @@ jobs:
                       candidates.append((i,m.group(2),m,len(m.group(1))))
               child_indent=min((entry[3] for entry in candidates),default=None)
               found={"enabled":0,"timeout":0}
+              changed=[]
               if child_indent is not None:
                   for i,key,m,indent in candidates:
                       if indent==child_indent:
                           value="true" if key=="enabled" else "1440"
                           line_ending="\r\n" if raw[i].endswith("\r\n") else "\n" if raw[i].endswith("\n") else ""
                           raw[i]=m.group(1)+key+m.group(3)+value+m.group(5)+line_ending
+                          changed.append((i,key,value))
                           found[key]+=1
               if found!={"enabled":1,"timeout":1}: raise RuntimeError(f"Expected one session enabled and timeout setting at child indent {child_indent}; found {found}")
               updated="".join(raw)
-              check=updated[start:end]
-              preview=[line.strip() for line in check.splitlines() if re.search(r"\b(enabled|timeout):",line)]
-              log("Session key values before validation",preview)
-              if not re.search(r"^\s+enabled:\s*true\s*(?:#.*)?$",check,re.M) or not re.search(r"^\s+timeout:\s*1440\s*(?:#.*)?$",check,re.M):
+              prevalid=[]
+              for i,key,value in changed:
+                  m=re.match(r"^\s*(enabled|timeout):\s*([^#\r\n]+)",raw[i])
+                  prevalid.append(bool(m and m.group(1)==key and m.group(2).strip()==value))
+              if found!={"enabled":1,"timeout":1} or not all(prevalid):
                   raise RuntimeError("Post-edit validation failed; config not changed")
               write=sudo("tee",config,input=updated)
               if write.returncode: raise RuntimeError("Failed to write AuthMe config")
               verify=sudo("cat",config).stdout
-              session_ok=bool(re.search(r"^\s+enabled:\s*true\s*(?:#.*)?$",verify[start:end],re.M) and re.search(r"^\s+timeout:\s*1440\s*(?:#.*)?$",verify[start:end],re.M))
+              verify_lines=verify.splitlines()
+              readback=[]
+              for i,key,value in changed:
+                  m=re.match(r"^\s*(enabled|timeout):\s*([^#\r\n]+)",verify_lines[i] if i<len(verify_lines) else "")
+                  readback.append(bool(m and m.group(1)==key and m.group(2).strip()==value))
+              session_ok=found=={"enabled":1,"timeout":1} and all(readback)
               if not session_ok: raise RuntimeError("AuthMe config read-back verification failed")
               log("AuthMe sessions enabled",session_ok)
               log("Session timeout minutes",1440)

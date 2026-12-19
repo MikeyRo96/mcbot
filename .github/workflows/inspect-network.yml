@@ -1593,6 +1593,8 @@ jobs:
                           line=re.sub(r"\\b(?:\\d{1,3}\\.){3}\\d{1,3}\\b","[ip-redacted]",line)
                           relevant.append(line[:350])
                   report.append("Recent menu/plugin warning/error lines (filtered):\n"+("\n".join(relevant[-20:]) if relevant else "none found"))
+                  markers=[line[:350] for line in log.stdout.splitlines() if re.search(r"Starting minecraft server version|Done \(.*For help, type|Stopping server|Failed to start|Error occurred while enabling|Exception|Could not register alias|Could not find and open menu",line,re.I) and not re.search(r"player|uuid|address|password|token|issued server command|Async Chat Thread|Not Secure|➠",line,re.I)]
+                  report.append("Recent startup markers (filtered):\n"+("\n".join(markers[-30:]) if markers else "none found"))
               jars=run("find",root+"/plugins","-maxdepth","1","-type","f","-iname","*.jar","-printf","%f\\n")
               matched=[x for x in jars.stdout.splitlines() if re.search(r"deluxemenus|koth|chest|menu|luckperms|placeholderapi|vault",x,re.I)] if jars and jars.returncode==0 else []
               report.append("Relevant plugin jars: "+(", ".join(matched[:40]) if matched else "none found/unavailable"))

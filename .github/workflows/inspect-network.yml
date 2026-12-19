@@ -768,7 +768,6 @@ jobs:
                   config=root+"/plugins/TAB/config.yml"
                   original=sudo("cat",config)
                   if original.returncode: raise RuntimeError(f"Could not read {name} TAB config")
-                  if re.search(r"(?m)^ping-spoof\s*:",original.stdout): raise RuntimeError(f"{name} already has ping-spoof section; refusing to overwrite it")
                   bpath=f"{backup_dir}/{name.lower()}-TAB-config.yml"
                   cp=sudo("cp","-a",config,bpath)
                   if cp.returncode: raise RuntimeError(f"Could not back up {name} TAB config")
@@ -778,12 +777,49 @@ jobs:
               for name,data in manifest["targets"].items():
                   config=data["config"]
                   original=sudo("cat",config).stdout
-                  new=original+("" if original.endswith("\n") else "\n")+"\nping-spoof:\n  enabled: true\n  value: 0\n"
+                  lines=original.splitlines(keepends=True)
+                  start=next((i for i,line in enumerate(lines) if re.match(r"^ping-spoof\s*:",line)),None)
+                  if start is None:
+                      new=original+("" if original.endswith("\n") else "\n")+"\nping-spoof:\n  enabled: true\n  value: 0\n"
+                  else:
+                      end=len(lines)
+                      for i in range(start+1,len(lines)):
+                          body=lines[i].strip()
+                          if body and not body.startswith("#") and not lines[i].startswith((" ","\t")):
+                              end=i; break
+                      entries=[]
+                      for i in range(start+1,end):
+                          body=lines[i].rstrip("\r\n")
+                          m=re.match(r"^( +)(enabled|value)(\s*:\s*)(.*)$",body)
+                          if m: entries.append((i,m))
+                      child_indent=min((len(m.group(1)) for _,m in entries),default=2)
+                      seen=set()
+                      for i,m in entries:
+                          if len(m.group(1))!=child_indent: continue
+                          key=m.group(2); tail=m.group(4); comment=""
+                          if "#" in tail:
+                              tail,comment=tail.split("#",1); comment=" #"+comment
+                          value="true" if key=="enabled" else "0"
+                          ending="\r\n" if lines[i].endswith("\r\n") else "\n" if lines[i].endswith("\n") else ""
+                          lines[i]=m.group(1)+key+m.group(3)+value+comment+ending
+                          seen.add(key)
+                      missing=[key for key in ("enabled","value") if key not in seen]
+                      if missing:
+                          additions=[(" "*child_indent)+key+": "+("true" if key=="enabled" else "0")+"\n" for key in missing]
+                          if end>start+1 and lines[end-1] and not lines[end-1].endswith(("\n","\r")): lines[end-1]+="\n"
+                          lines[end:end]=additions
+                      new="".join(lines)
                   wr=sudo("tee",config,input=new)
                   if wr.returncode: raise RuntimeError(f"Could not update {name} TAB config")
                   changed.append(name)
                   verify=sudo("cat",config).stdout
-                  if not re.search(r"(?ms)^ping-spoof:\s*\n  enabled:\s*true\s*\n  value:\s*0\s*$",verify): raise RuntimeError(f"{name} config verification failed")
+                  section=re.search(r"(?ms)^ping-spoof\s*:\s*\n((?:^[ \t]+.*\n)*)",verify)
+                  values={}
+                  if section:
+                      for row in section.group(1).splitlines():
+                          m=re.match(r"^\s*(enabled|value)\s*:\s*([^#\s]+)",row)
+                          if m: values[m.group(1)]=m.group(2)
+                  if values.get("enabled")!="true" or values.get("value")!="0": raise RuntimeError(f"{name} config verification failed: {values}")
               for name,data in manifest["targets"].items():
                   r=sudo("docker","restart",data["container"],timeout=90)
                   if r.returncode: raise RuntimeError(f"Could not restart {name} backend")

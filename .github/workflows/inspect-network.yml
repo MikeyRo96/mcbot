@@ -1684,7 +1684,7 @@ jobs:
                       state,started=st.stdout.strip().split(" ",1)
                       starts=list(re.finditer(r"Starting minecraft server version",logs.stdout))
                       dones=list(re.finditer(r"Done \(.*For help, type",logs.stdout))
-                      if state=="running" and started!=old_started and len(starts)>old_start_count and dones and dones[-1].start()>starts[-1].start():
+                      if state=="running" and started!=old_started and starts and dones and dones[-1].start()>starts[-1].start():
                           latest=logs.stdout[starts[-1].start():]
                           esg_error=bool(re.search(r"Error occurred while enabling EconomyShopGUI|Failed to load (?:action|item type).*Confirm",latest,re.I))
                           esg_loaded=bool(re.search(r"EconomyShopGUI.*(?:Enabling|Enabled|enabled)|(?:Enabling|Enabled|enabled).*EconomyShopGUI",latest,re.I))
@@ -1781,6 +1781,7 @@ jobs:
               conclusion="success"
           except Exception as exc:
               report.append(f"ERROR: {type(exc).__name__}: {exc}")
+              if backup_dir: report.append(f"Backup directory: {backup_dir}")
               if backups:
                   restore_ok=True
                   for path,backup in backups.items():

@@ -1872,6 +1872,7 @@ jobs:
               jar_names=sorted(jars.stdout.splitlines()) if jars and jars.returncode==0 else []
               report.append("Plugin jar names (auth/chat/maintenance/proxy-related): "+(", ".join(x for x in jar_names if re.search(r"auth|login|chat|message|maint|whitelist|velocity|protocol|via",x,re.I)) or "none found"))
               if name=="Lobby": report.append("All Lobby plugin jar file names: "+(", ".join(jar_names[:120]) if jar_names else "none found"))
+              if name=="Survival": report.append("All Survival plugin jar file names: "+(", ".join(jar_names[:120]) if jar_names else "none found"))
               if name=="Lobby":
                   for rel in ("plugins/AuthMe/config.yml","plugins/BloomAuth/config.yml","server.properties"):
                       config=run("cat",root+"/"+rel)

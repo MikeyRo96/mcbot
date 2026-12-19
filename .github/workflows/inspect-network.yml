@@ -1631,6 +1631,19 @@ jobs:
                               elif in_commands and row and not row[0].isspace(): break
                               if in_commands and re.search(r"^(commands:|  (?:dm|deluxemenus):|    (?:description|usage|aliases):|      - )",row): selected.append(row[:250])
                           report.append("DeluxeMenus command declaration (plugin.yml):\n"+("\n".join(selected[:40]) if selected else "command declaration unavailable"))
+                  plugin_listing=run("find",root+"/plugins","-maxdepth","1","-type","f","-iname","*.jar","-printf","%p\\n")
+                  command_descriptors=[]
+                  for jar in (plugin_listing.stdout.splitlines() if plugin_listing and plugin_listing.returncode==0 else []):
+                      if not re.search(r"chat|color|quest",os.path.basename(jar),re.I): continue
+                      descriptor=run("unzip","-p",jar,"plugin.yml")
+                      if not descriptor or descriptor.returncode: continue
+                      rows=descriptor.stdout.splitlines(); in_commands=False; selected=[]
+                      for row in rows:
+                          if re.match(r"^commands\s*:",row): in_commands=True
+                          elif in_commands and row and not row[0].isspace(): break
+                          if in_commands and re.search(r"^(commands:|  [A-Za-z0-9_-]+:|    (?:description|usage|aliases):|      - )",row): selected.append(row[:200])
+                      command_descriptors.append(os.path.basename(jar)+":\n"+("\n".join(selected[:35]) if selected else "no commands declared"))
+                  report.append("Chat/color/quest-related plugin command declarations (plugin.yml):\n"+("\n".join(command_descriptors[:12]) if command_descriptors else "no matching plugin jars found"))
               if name=="OneBlock":
                   for relative,pattern,label in (("plugins/EconomyShopGUI/config.yml",r"CONFIRM|buy-screen|sell-screen|transaction", "EconomyShopGUI transaction config"),("plugins/DeluxeMenus",r"coinshop-Grade|coinshop-Particule|coinshop-ranks|coinshop-particles", "DeluxeMenus coinshop references")):
                       search=run("grep","-RniE","--include=*.yml",pattern,root+"/"+relative)

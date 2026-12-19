@@ -23,6 +23,11 @@ on:
         required: false
         type: boolean
         default: false
+      trial_cubic:
+        description: Temporarily switch new VPS TCP connections from BBR to CUBIC for 20 minutes, with automatic rollback
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   checks: write
@@ -479,6 +484,63 @@ jobs:
           summary="\n".join(report)
           payload=json.dumps({"name":"velocity-live-player-rtt-audit","head_sha":os.environ["SHA"],"status":"completed","conclusion":conclusion,"output":{"title":"Anonymized Live Velocity RTT Audit","summary":"```text\n"+summary+"\n```"}}).encode()
           req=urllib.request.Request(f"https://api.github.com/repos/{os.environ['REPO']}/check-runs",data=payload,headers={"Authorization":f"Bearer {os.environ['GH_TOKEN']}","Accept":"application/vnd.github+json","Content-Type":"application/json","User-Agent":"mcbot-live-rtt-audit"},method="POST")
+          urllib.request.urlopen(req,timeout=20).read()
+          if conclusion!="success": raise SystemExit(1)
+          PY
+
+  trial_tcp_cubic:
+    if: ${{ inputs.trial_cubic == true }}
+    runs-on: self-hosted
+    timeout-minutes: 3
+    steps:
+      - name: Apply a 20-minute reversible CUBIC trial for new TCP sessions
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+        run: |
+          python3 - <<'PY'
+          import os, subprocess, json, urllib.request, time
+          def run(args,timeout=20):
+              return subprocess.run(args,capture_output=True,text=True,timeout=timeout)
+          report=[]; conclusion="failure"; timer=None; changed=False
+          stamp=time.strftime("%Y%m%d-%H%M%S")
+          backup=f"/var/lib/pterodactyl/backups/tcpcc-trial-{stamp}.txt"
+          unit=f"mcbot-tcpcc-rollback-{stamp}"
+          try:
+              current=run(["sysctl","-n","net.ipv4.tcp_congestion_control"])
+              if current.returncode: raise RuntimeError("Could not read current TCP congestion control")
+              previous=current.stdout.strip()
+              if previous!="bbr": raise RuntimeError(f"Expected current BBR before trial; found {previous!r}; no change made")
+              mkdir=run(["sudo","-n","mkdir","-p","/var/lib/pterodactyl/backups"])
+              if mkdir.returncode: raise RuntimeError("Could not create backup directory")
+              body=f"previous={previous}\ntrial=cubic\nauto_rollback_minutes=20\ncreated_utc={time.strftime('%Y-%m-%dT%H:%M:%SZ',time.gmtime())}\n"
+              # Write the metadata via stdin; do not let the shell interpret values.
+              saved=subprocess.run(["sudo","-n","tee",backup],input=body,text=True,capture_output=True,timeout=10)
+              if saved.returncode: raise RuntimeError("Could not save rollback metadata")
+              guard=run(["sudo","-n","systemd-run",f"--unit={unit}","--on-active=20m","/usr/sbin/sysctl","-w","net.ipv4.tcp_congestion_control=bbr"])
+              if guard.returncode: raise RuntimeError("Could not schedule automatic rollback; no setting changed")
+              timer=True
+              applied=run(["sudo","-n","sysctl","-w","net.ipv4.tcp_congestion_control=cubic"])
+              if applied.returncode:
+                  run(["sudo","-n","systemctl","stop",unit+".timer"]); timer=False
+                  raise RuntimeError("Could not apply CUBIC; rollback timer cancelled")
+              changed=True
+              verify=run(["sysctl","-n","net.ipv4.tcp_congestion_control"])
+              if verify.returncode or verify.stdout.strip()!="cubic":
+                  run(["sudo","-n","sysctl","-w","net.ipv4.tcp_congestion_control=bbr"])
+                  run(["sudo","-n","systemctl","stop",unit+".timer"]); timer=False
+                  raise RuntimeError("CUBIC read-back failed; restored BBR")
+              report += ["Previous default: BBR", "Trial default for new TCP connections: CUBIC", "Runtime only; no persistent sysctl file was changed", "Automatic rollback to BBR scheduled in 20 minutes", f"Rollback metadata: {backup}", "Existing TCP sessions keep their negotiated/current congestion-control behavior; reconnect the Minecraft client to sample CUBIC"]
+              conclusion="success"
+          except Exception as e:
+              report.append(f"ERROR: {type(e).__name__}: {e}")
+              if changed and not timer:
+                  restore=run(["sudo","-n","sysctl","-w","net.ipv4.tcp_congestion_control=bbr"])
+                  report.append(f"Emergency BBR restore rc={restore.returncode}")
+          summary="\n".join(report)
+          payload=json.dumps({"name":"velocity-cubic-trial","head_sha":os.environ["SHA"],"status":"completed","conclusion":conclusion,"output":{"title":"Reversible TCP CUBIC Trial","summary":"```text\n"+summary+"\n```"}}).encode()
+          req=urllib.request.Request(f"https://api.github.com/repos/{os.environ['REPO']}/check-runs",data=payload,headers={"Authorization":f"Bearer {os.environ['GH_TOKEN']}","Accept":"application/vnd.github+json","Content-Type":"application/json","User-Agent":"mcbot-tcp-cubic-trial"},method="POST")
           urllib.request.urlopen(req,timeout=20).read()
           if conclusion!="success": raise SystemExit(1)
           PY

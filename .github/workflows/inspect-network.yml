@@ -2666,7 +2666,7 @@ jobs:
           SHA: ${{ github.sha }}
         run: |
           python3 - <<'PY'
-          import os, re, json, time, signal, subprocess, urllib.request
+          import os, re, json, time, signal, subprocess, urllib.request, pty, select
           cid = "b0b4d978-4dbe-494d-be90-97913fcc3d78"
           root = f"/var/lib/pterodactyl/volumes/{cid}"
           config = root + "/plugins/LuckPerms/config.yml"
@@ -2680,21 +2680,36 @@ jobs:
 
           def send_command(text):
               proc = None
+              master = slave = None
+              chunks = []
               try:
+                  master, slave = pty.openpty()
                   proc = subprocess.Popen(["sudo", "-n", "docker", "attach", "--sig-proxy=false", cid],
-                      stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True)
-                  proc.stdin.write(text.encode("utf-8") + b"\n")
-                  proc.stdin.flush()
-                  time.sleep(3)
+                      stdin=slave, stdout=slave, stderr=slave, start_new_session=True, close_fds=True)
+                  os.close(slave); slave = None
+                  time.sleep(0.3)
+                  os.write(master, text.encode("utf-8") + b"\n")
+                  time.sleep(2)
                   os.killpg(proc.pid, signal.SIGTERM)
-                  output, _ = proc.communicate(timeout=3)
-                  output = re.sub(r"\x1b\[[0-9;]*m", "", output.decode("utf-8", "replace"))
+                  try: proc.wait(timeout=2)
+                  except subprocess.TimeoutExpired:
+                      os.killpg(proc.pid, signal.SIGKILL); proc.wait(timeout=2)
+                  while select.select([master], [], [], 0.1)[0]:
+                      try: chunks.append(os.read(master, 65536))
+                      except OSError: break
+                  output = b"".join(chunks).decode("utf-8", "replace").replace("\r", "\n")
+                  output = re.sub(r"\x1b\[[0-9;]*m", "", output)
                   return output
               except Exception as exc:
-                  if proc is not None:
-                      try: os.killpg(proc.pid, signal.SIGKILL)
+                  if proc is not None and proc.poll() is None:
+                      try: os.killpg(proc.pid, signal.SIGKILL); proc.wait(timeout=2)
                       except Exception: pass
                   return f"__ERROR__ {type(exc).__name__}: {exc}"
+              finally:
+                  for fd in (master, slave):
+                      if fd is not None:
+                          try: os.close(fd)
+                          except OSError: pass
 
           try:
               state = sudo("docker", "inspect", "-f", "{{.State.Status}} {{.State.StartedAt}}", cid)

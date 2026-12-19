@@ -1158,7 +1158,7 @@ jobs:
           SHA: ${{ github.sha }}
         run: |
           python3 - <<'PY'
-          import os, subprocess, json, urllib.request, re, time
+          import os, subprocess, json, urllib.request, re, time, textwrap
 
           servers = {
               "Velocity": "f32ad6e8-551b-483d-bcca-fcc3fb593036",
@@ -1190,6 +1190,7 @@ jobs:
           add_cmd("Block device and scheduler", ["bash", "-lc", "lsblk -o NAME,TYPE,SIZE,ROTA,SCHED,MOUNTPOINTS 2>&1"])
           add_cmd("Recent kernel warnings (last 80; filtered)", ["bash", "-lc", "sudo -n dmesg --level=err,warn 2>/dev/null | tail -80 | grep -Ei 'net|virtio|oom|memory|blk|nvme|stall|hung|reset|error|fail' | tail -40 || true"])
           add_cmd("Docker instantaneous resource snapshot", ["sudo", "-n", "docker", "stats", "--no-stream", "--format", "{{.Name}} CPU={{.CPUPerc}} MEM={{.MemUsage}} PIDS={{.PIDs}} NET={{.NetIO}} BLOCK={{.BlockIO}}"])
+          java_pids = {}
 
           for name, cid in servers.items():
               report.append(f"\n# {name} ({cid})")
@@ -1205,6 +1206,7 @@ jobs:
                   for row in java_rows[:2]:
                       fields = row.split()
                       if fields and fields[0].isdigit():
+                          java_pids[name] = int(fields[0])
                           status = run(["sudo", "-n", "bash", "-lc", f"grep -E '^(Name|State|Threads|VmRSS|VmSwap|voluntary_ctxt_switches|nonvoluntary_ctxt_switches):' /proc/{fields[0]}/status; cat /proc/{fields[0]}/schedstat 2>/dev/null"])
                           if status and status.returncode == 0:
                               report.append("Java host /proc selected counters:\n" + status.stdout.strip()[:2500])
@@ -1241,6 +1243,74 @@ jobs:
                       if keys.search(line) and not re.search(r"secret|token|password|forwarding", line, re.I):
                           safe.append(line.strip()[:240])
                   report.append("Selected Paper global performance settings (matching keys only):\n" + ("\n".join(safe[:80]) if safe else "no matching keys"))
+
+          if java_pids:
+              collector = r'''import json,os,sys,re
+          pids=json.loads(sys.argv[1]); out={}
+          for name,pid in pids.items():
+              rows=[]; root=f"/proc/{pid}/task"
+              try: tids=os.listdir(root)
+              except OSError: continue
+              for tid in tids:
+                  try:
+                      raw=open(f"{root}/{tid}/stat").read(); fields=raw[raw.rfind(")")+2:].split()
+                      ticks=int(fields[11])+int(fields[12])
+                      comm=open(f"{root}/{tid}/comm").read().strip()
+                      status=open(f"{root}/{tid}/status").read()
+                      ns=re.search(r"^NSpid:\s+(.+)$",status,re.M)
+                      container_tid=int(ns.group(1).split()[-1]) if ns else int(tid)
+                      rows.append([int(tid),ticks,comm,container_tid])
+                  except (OSError,ValueError,IndexError): pass
+              out[name]=rows
+          print(json.dumps(out))'''
+              collector=textwrap.dedent(collector)
+              def collect_threads():
+                  result=run(["sudo","-n","python3","-c",collector,json.dumps(java_pids)],timeout=20)
+                  if not result or result.returncode: return {}
+                  try: return json.loads(result.stdout)
+                  except Exception: return {}
+              before=collect_threads(); sample_start=time.monotonic(); time.sleep(8); after=collect_threads(); sample_seconds=max(0.1,time.monotonic()-sample_start)
+              hz=os.sysconf("SC_CLK_TCK")
+              ranked={}
+              for name,rows in after.items():
+                  old={row[0]:row[1] for row in before.get(name,[])}
+                  ranked[name]=sorted([(row[1]-old.get(row[0],row[1]),row[0],row[2],row[3]) for row in rows if row[1]>=old.get(row[0],row[1])],reverse=True)
+              report.append(f"## Java native-thread CPU sample ({sample_seconds:.1f}s; per-thread CPU, not player RTT)")
+              for name,rows in ranked.items():
+                  hot=[row for row in rows if row[0]>0][:6]
+                  report.append(name+": "+("; ".join(f"{row[2]}={row[0]/hz/sample_seconds*100:.1f}% core" for row in hot) if hot else "no measurable thread CPU"))
+              top_by_server={name:[row for row in rows if row[0]>0][:3] for name,rows in ranked.items()}
+              for name,hot in top_by_server.items():
+                  if not hot: continue
+                  cid=servers[name]
+                  listing=run(["sudo","-n","docker","exec",cid,"jcmd","-l"],timeout=15)
+                  if not listing or listing.returncode:
+                      report.append(name+" hot-thread Java stacks: jcmd unavailable")
+                      continue
+                  jvms=re.findall(r"^(\d+)\s+",listing.stdout,re.M)
+                  if not jvms:
+                      report.append(name+" hot-thread Java stacks: JVM PID unavailable")
+                      continue
+                  dump=run(["sudo","-n","docker","exec",cid,"jcmd",jvms[0],"Thread.print","-l"],timeout=30)
+                  if not dump or dump.returncode:
+                      report.append(name+" hot-thread Java stacks: attach unavailable")
+                      continue
+                  target={row[3] for row in hot}
+                  matches=[]; current=None; frames=[]
+                  def save_stack():
+                      if current in target and frames: matches.append((current,frames[:6]))
+                  for line in dump.stdout.splitlines()+[""]:
+                      m=re.search(r"nid=0x([0-9a-fA-F]+)",line)
+                      if line.startswith('"') and m:
+                          save_stack(); current=int(m.group(1),16); frames=[]
+                      elif current is not None and line.strip().startswith("at "):
+                          frames.append(line.strip())
+                      elif not line.strip() and current is not None:
+                          save_stack(); current=None; frames=[]
+                  summaries=[]
+                  for tid,stack in matches:
+                      summaries.append(f"container-tid={tid}: " + " <- ".join(stack))
+                  report.append(name+" hot-thread top Java frames (snapshot only):\n"+("\n".join(summaries) if summaries else "no matching frames / attach not supported"))
 
           summary = "\n\n".join(report)
           payload = json.dumps({

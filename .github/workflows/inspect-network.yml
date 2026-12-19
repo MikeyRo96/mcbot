@@ -73,6 +73,11 @@ on:
         required: false
         type: boolean
         default: false
+      fix_oneblock_menu_configs:
+        description: Back up and correct OneBlock menu target IDs and EconomyShopGUI transaction enums, then restart and verify OneBlock
+        required: false
+        type: boolean
+        default: false
       rollback_tab_ping_spoof:
         description: Restore backed-up TAB configs and restart affected backends
         required: false
@@ -1647,6 +1652,150 @@ jobs:
           payload=json.dumps({"name":"server-menu-health-audit","head_sha":os.environ["SHA"],"status":"completed","conclusion":"success","output":{"title":"Survival / OneBlock Menu Health Audit (Read Only)","summary":"```text\n"+summary[:25000]+"\n```"}}).encode()
           req=urllib.request.Request(f"https://api.github.com/repos/{os.environ['REPO']}/check-runs",data=payload,headers={"Authorization":f"Bearer {os.environ['GH_TOKEN']}","Accept":"application/vnd.github+json","Content-Type":"application/json","User-Agent":"mcbot-menu-health-audit"},method="POST")
           urllib.request.urlopen(req,timeout=20).read()
+          PY
+
+  fix_oneblock_menu_configs:
+    if: ${{ inputs.fix_oneblock_menu_configs == true }}
+    runs-on: self-hosted
+    timeout-minutes: 25
+    steps:
+      - name: Back up and repair OneBlock menu references and transaction config; restart and verify
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+        run: |
+          python3 - <<'PY'
+          import os,subprocess,json,urllib.request,time,re,datetime
+          cid="12962e8c-2b72-4100-85a4-eea0b44d5b70"
+          root=f"/var/lib/pterodactyl/volumes/{cid}"
+          esg_path=root+"/plugins/EconomyShopGUI/config.yml"
+          menu_root=root+"/plugins/DeluxeMenus/gui_menus"
+          dm_config_path=root+"/plugins/DeluxeMenus/config.yml"
+          mappings={"coinshop-Grade":"coinshop-ranks","coinshop-Particule":"coinshop-particles","coinshop-Emote-uri":"coinshop-emotes","coinshop-Animale":"coinshop-pets","Grade":"coinshop-ranks","Cosmetice-Particule":"cosmetics-particles","Cosmetice-Emote-uri":"cosmetics-emotes","Cosmetice-Animale":"cosmetics-pets","Cosmetice":"cosmetics"}
+          report=[]; conclusion="failure"; backup_dir=""; backups={}; written=[]; restart_attempted=False
+          def sudo(*args,input=None,timeout=30):
+              return subprocess.run(["sudo","-n",*args],input=input,capture_output=True,text=True,timeout=timeout)
+          def boot_ok_after(old_started,old_start_count,require_esg):
+              for _ in range(300):
+                  st=sudo("docker","inspect","-f","{{.State.Status}} {{.State.StartedAt}}",cid)
+                  logs=sudo("tail","-n","5000",root+"/logs/latest.log")
+                  if st.returncode==0 and logs.returncode==0:
+                      state,started=st.stdout.strip().split(" ",1)
+                      starts=list(re.finditer(r"Starting minecraft server version",logs.stdout))
+                      dones=list(re.finditer(r"Done \(.*For help, type",logs.stdout))
+                      if state=="running" and started!=old_started and len(starts)>old_start_count and dones and dones[-1].start()>starts[-1].start():
+                          latest=logs.stdout[starts[-1].start():]
+                          esg_error=bool(re.search(r"Error occurred while enabling EconomyShopGUI|Failed to load (?:action|item type).*Confirm",latest,re.I))
+                          esg_loaded=bool(re.search(r"EconomyShopGUI.*(?:Enabling|Enabled|enabled)",latest,re.I))
+                          if not require_esg or (esg_loaded and not esg_error): return True,latest
+                  time.sleep(3)
+              return False,""
+          try:
+              state=sudo("docker","inspect","-f","{{.State.Status}} {{.State.StartedAt}}",cid)
+              if state.returncode or not state.stdout.strip().startswith("running "): raise RuntimeError("OneBlock is not running; no files changed")
+              old_started=state.stdout.strip().split(" ",1)[1]
+              old_log=sudo("tail","-n","5000",root+"/logs/latest.log")
+              old_starts=list(re.finditer(r"Starting minecraft server version",old_log.stdout)) if old_log.returncode==0 else []
+              esg=sudo("cat",esg_path)
+              if esg.returncode: raise RuntimeError("EconomyShopGUI config not found; no files changed")
+              if esg.stdout.count("action: Confirmă_TRANSACTION")!=3 or esg.stdout.count("type: Confirmă")!=3:
+                  raise RuntimeError("EconomyShopGUI values differ from audited state; no files changed")
+              esg_new=esg.stdout.replace("action: Confirmă_TRANSACTION","action: CONFIRM_TRANSACTION").replace("type: Confirmă","type: CONFIRM")
+              if "Confirmă_TRANSACTION" in esg_new or "type: Confirmă" in esg_new: raise RuntimeError("Transaction enum replacement incomplete; no files changed")
+              dc=sudo("cat",dm_config_path)
+              if dc.returncode: raise RuntimeError("DeluxeMenus config not found; no files changed")
+              declared=set(); in_guis=False; gui_indent=0
+              for row in dc.stdout.splitlines():
+                  if re.match(r"^gui_menus\s*:",row): in_guis=True; gui_indent=len(row)-len(row.lstrip()); continue
+                  if in_guis and row.strip() and not row.lstrip().startswith("#"):
+                      indent=len(row)-len(row.lstrip())
+                      if indent<=gui_indent: in_guis=False; continue
+                      m=re.match(r"^\s{2,}([A-Za-z0-9_-]+)\s*:\s*$",row)
+                      if m and indent==gui_indent+2: declared.add(m.group(1))
+              if not set(mappings.values()).issubset(declared): raise RuntimeError("Some replacement menu IDs are not registered in DeluxeMenus")
+              menu_listing=sudo("find",menu_root,"-type","f","-iname","*.yml","-printf","%p\\n")
+              if menu_listing.returncode: raise RuntimeError("Could not list DeluxeMenus YAML files; no files changed")
+              plans={}; changed_counts={old:0 for old in mappings}
+              for path in menu_listing.stdout.splitlines():
+                  read=sudo("cat",path)
+                  if read.returncode: raise RuntimeError("Could not read all DeluxeMenus files; no files changed")
+                  data=read.stdout
+                  for old,new in mappings.items():
+                      count=0
+                      for tag in ("[openmenu] ","[openguimenu] "):
+                          needle=tag+old
+                          count+=data.count(needle)
+                          data=data.replace(needle,tag+new)
+                      changed_counts[old]+=count
+                  if data!=read.stdout: plans[path]=data
+              if any(changed_counts[old]==0 for old in mappings):
+                  missing=[old for old,n in changed_counts.items() if n==0]
+                  raise RuntimeError("Expected menu references absent: "+", ".join(missing)+"; no files changed")
+              # Verify every static DeluxeMenus open-menu target resolves before writing.
+              unresolved=[]
+              for path in menu_listing.stdout.splitlines():
+                  content=plans.get(path)
+                  if content is None: content=sudo("cat",path).stdout
+                  rel=os.path.relpath(path,root+"/plugins/DeluxeMenus")
+                  for lineno,row in enumerate(content.splitlines(),1):
+                      for tag in ("[openmenu] ","[openguimenu] "):
+                          pos=row.find(tag)
+                          while pos>=0:
+                              tail_text=row[pos+len(tag):]
+                              parts=tail_text.split()
+                              target=parts[0].strip("'\"") if parts else ""
+                              if re.fullmatch(r"[A-Za-z0-9_-]+",target) and target not in declared: unresolved.append(f"{rel}:{lineno}->{target}")
+                              pos=row.find(tag,pos+len(tag))
+              if unresolved: raise RuntimeError("Unresolved DeluxeMenus menu IDs remain: "+"; ".join(unresolved[:20]))
+              stamp=datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%d-%H%M%S")
+              backup_dir=f"/var/lib/pterodactyl/backups/mcbot-oneblock-menu-fix-{stamp}"
+              if sudo("mkdir","-p",backup_dir).returncode: raise RuntimeError("Could not create backup directory; no files changed")
+              to_change={esg_path:esg_new,**plans}
+              for path in to_change:
+                  rel=path.replace(root+"/","").replace("/","__")
+                  backup=backup_dir+"/"+rel
+                  if sudo("cp","-a",path,backup).returncode: raise RuntimeError("Could not back up all files; no files changed")
+                  backups[path]=backup
+              for path,new_data in to_change.items():
+                  result=sudo("tee",path,input=new_data,timeout=20)
+                  if result.returncode: raise RuntimeError("Could not write OneBlock menu config")
+                  written.append(path)
+                  check=sudo("cat",path)
+                  if check.returncode or check.stdout!=new_data: raise RuntimeError("Config read-back mismatch")
+              final_esg=sudo("cat",esg_path).stdout
+              if final_esg.count("action: CONFIRM_TRANSACTION")!=3 or final_esg.count("type: CONFIRM")!=3: raise RuntimeError("EconomyShopGUI transaction values failed read-back")
+              restart_attempted=True
+              rr=sudo("docker","restart",cid,timeout=180)
+              if rr.returncode: raise RuntimeError("OneBlock restart command failed")
+              ready,latest=boot_ok_after(old_started,len(old_starts),True)
+              if not ready: raise RuntimeError("OneBlock boot or EconomyShopGUI enable could not be verified")
+              if re.search(r"Could not find and open menu",latest,re.I): raise RuntimeError("Latest boot log contains unresolved DeluxeMenus target errors")
+              report=["Corrected 9 stale DeluxeMenus menu IDs to registered menu IDs; static link validation now passes.","Corrected three EconomyShopGUI transaction actions/types to CONFIRM_TRANSACTION / CONFIRM.",f"Backup of every changed file: {backup_dir}","OneBlock restarted normally; a new Paper Done line and EconomyShopGUI enable were verified.","No maintenance mode or whitelist was applied."]
+              conclusion="success"
+          except Exception as exc:
+              report.append(f"ERROR: {type(exc).__name__}: {exc}")
+              if backups:
+                  restore_ok=True
+                  for path,backup in backups.items():
+                      if sudo("cp","-a",backup,path).returncode: restore_ok=False
+                  report.append("Automatic restore of original files: "+("completed" if restore_ok else "failed"))
+                  if restore_ok and restart_attempted:
+                      prev=sudo("docker","inspect","-f","{{.State.StartedAt}}",cid)
+                      before=prev.stdout.strip() if prev.returncode==0 else ""
+                      logs=sudo("tail","-n","5000",root+"/logs/latest.log")
+                      starts=len(re.findall(r"Starting minecraft server version",logs.stdout)) if logs.returncode==0 else 0
+                      rr=sudo("docker","restart",cid,timeout=180)
+                      if rr.returncode:
+                          report.append("Rollback restart command failed.")
+                      else:
+                          restored,_=boot_ok_after(before,starts,False)
+                          report.append("Rollback server boot: "+("verified" if restored else "not verified"))
+          summary="\n".join(report)
+          payload=json.dumps({"name":"oneblock-menu-config-fix","head_sha":os.environ["SHA"],"status":"completed","conclusion":conclusion,"output":{"title":"OneBlock Menu Config Repair","summary":"```text\n"+summary[:20000]+"\n```"}}).encode()
+          req=urllib.request.Request(f"https://api.github.com/repos/{os.environ['REPO']}/check-runs",data=payload,headers={"Authorization":f"Bearer {os.environ['GH_TOKEN']}","Accept":"application/vnd.github+json","Content-Type":"application/json","User-Agent":"mcbot-oneblock-menu-fix"},method="POST")
+          urllib.request.urlopen(req,timeout=20).read()
+          if conclusion!="success": raise SystemExit(1)
           PY
 
   manage_spark_background_profiler:

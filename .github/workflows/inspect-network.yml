@@ -450,7 +450,7 @@ jobs:
               p=run(["sudo","-n","docker","inspect","-f","{{.State.Pid}}",proxy])
               pid=p.stdout.strip() if p and p.returncode==0 else ""
               if not pid or not pid.isdigit() or pid=="0": raise RuntimeError("Velocity container is not running")
-              rtts=[]; sample_medians=[]; counts=[]; retrans_samples=0; success_samples=0
+              rtts=[]; sample_medians=[]; counts=[]; retrans_samples=0; success_samples=0; algorithms=set()
               for _ in range(30):
                   r=run(["sudo","-n","nsenter","-t",pid,"-n","ss","-Htin","state","established"],timeout=10)
                   if r and r.returncode==0:
@@ -461,6 +461,7 @@ jobs:
                               current=len(fields)>=5 and fields[3].rsplit(":",1)[-1]==str(port)
                               if current: in_port+=1
                           if current:
+                              if fields and fields[0] in {"bbr","cubic","reno"}: algorithms.add(fields[0])
                               sample_rtt.extend(float(x) for x in re.findall(r"\brtt:([0-9.]+)/",line))
                               sample_retrans=sample_retrans or any(int(x)>0 for x in re.findall(r"\bretrans:([0-9]+)/[0-9]+",line))
                       counts.append(in_port)
@@ -472,6 +473,7 @@ jobs:
               report.append(f"Velocity configured listener port: {port}")
               report.append(f"Samples: 30 over 30 seconds; addresses were not recorded")
               report.append(f"Observed player TCP sockets: peak={max(counts,default=0)}, samples with RTT={success_samples}/30")
+              report.append("TCP congestion algorithms observed: "+(", ".join(sorted(algorithms)) if algorithms else "none"))
               if rtts:
                   report.append(f"RTT ms across active sockets/samples: min={min(rtts):.2f}, median={statistics.median(rtts):.2f}, p95={pct(rtts,.95):.2f}, max={max(rtts):.2f}")
                   report.append(f"Per-sample median RTT ms: min={min(sample_medians):.2f}, median={statistics.median(sample_medians):.2f}, p95={pct(sample_medians,.95):.2f}, max={max(sample_medians):.2f}")

@@ -68,6 +68,11 @@ on:
         required: false
         type: boolean
         default: false
+      audit_server_menu_health:
+        description: Read-only audit of Survival/OneBlock menu plugin files, boot state, and relevant config errors
+        required: false
+        type: boolean
+        default: false
       rollback_tab_ping_spoof:
         description: Restore backed-up TAB configs and restart affected backends
         required: false
@@ -1538,6 +1543,62 @@ jobs:
               method="POST"
           )
           urllib.request.urlopen(req, timeout=20).read()
+          PY
+
+  audit_server_menu_health:
+    if: ${{ inputs.audit_server_menu_health == true }}
+    runs-on: self-hosted
+    timeout-minutes: 5
+    steps:
+      - name: Read-only audit of Survival and OneBlock menu plugins and config errors
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+        run: |
+          python3 - <<'PY'
+          import os,subprocess,json,urllib.request,re
+          servers={"Survival":"b0b4d978-4dbe-494d-be90-97913fcc3d78","OneBlock":"12962e8c-2b72-4100-85a4-eea0b44d5b70"}
+          report=[]
+          def run(*args,timeout=20):
+              try: return subprocess.run(["sudo","-n",*args],capture_output=True,text=True,timeout=timeout)
+              except Exception as exc: return None
+          for name,cid in servers.items():
+              root=f"/var/lib/pterodactyl/volumes/{cid}"
+              report.append(f"## {name}")
+              state=run("docker","inspect","-f","{{.State.Status}} restarts={{.RestartCount}} started={{.State.StartedAt}}",cid)
+              report.append("Container: "+(state.stdout.strip() if state and state.returncode==0 else "unavailable"))
+              log=run("tail","-n","3000",root+"/logs/latest.log")
+              if log and log.returncode==0:
+                  starts=list(re.finditer(r"Starting minecraft server version",log.stdout))
+                  dones=list(re.finditer(r"Done \(.*For help, type",log.stdout))
+                  latest_start=starts[-1].start() if starts else -1
+                  latest_done=dones[-1].start() if dones else -1
+                  boot=latest_start>=0 and latest_done>latest_start
+                  report.append(f"Paper boot complete after latest start: {boot}")
+                  relevant=[]
+                  for line in log.stdout.splitlines():
+                      if re.search(r"(ERROR|WARN|Exception|failed|could not|invalid|unknown command)",line,re.I) and re.search(r"(DeluxeMenus|Koth|KOTH|menu|GUI|LuckPerms)",line,re.I):
+                          if re.search(r"player|uuid|address|password|token",line,re.I): continue
+                          line=re.sub(r"\\b(?:\\d{1,3}\\.){3}\\d{1,3}\\b","[ip-redacted]",line)
+                          relevant.append(line[:350])
+                  report.append("Recent menu/plugin warning/error lines (filtered):\n"+("\n".join(relevant[-20:]) if relevant else "none found"))
+              jars=run("find",root+"/plugins","-maxdepth","1","-type","f","-iname","*.jar","-printf","%f\\n")
+              matched=[x for x in jars.stdout.splitlines() if re.search(r"deluxemenus|koth|chest|menu|luckperms|placeholderapi|vault",x,re.I)] if jars and jars.returncode==0 else []
+              report.append("Relevant plugin jars: "+(", ".join(matched[:40]) if matched else "none found/unavailable"))
+              menus=run("find",root+"/plugins/DeluxeMenus","-maxdepth","3","-type","f","-iname","*.yml","-printf","%P\\n")
+              files=menus.stdout.splitlines() if menus and menus.returncode==0 else []
+              report.append(f"DeluxeMenus YAML files: {len(files)}; names: "+(", ".join(files[:100]) if files else "none found"))
+              for rel in ("plugins/DeluxeMenus/gui_menus","plugins/DeluxeMenus/menus"):
+                  d=run("test","-d",root+"/"+rel)
+                  if d and d.returncode==0: report.append(f"Menu directory present: {rel}")
+              aliases=run("cat",root+"/commands.yml")
+              alias_lines=[line.strip() for line in aliases.stdout.splitlines() if re.search(r"^\\s*(pl|plugins)\\s*:|bukkit\\.command\\.plugins",line,re.I)] if aliases and aliases.returncode==0 else []
+              report.append("Explicit /pl or /plugins aliases in commands.yml: "+(", ".join(alias_lines[:20]) if alias_lines else "none found"))
+          summary="\n".join(report)
+          payload=json.dumps({"name":"server-menu-health-audit","head_sha":os.environ["SHA"],"status":"completed","conclusion":"success","output":{"title":"Survival / OneBlock Menu Health Audit (Read Only)","summary":"```text\n"+summary[:25000]+"\n```"}}).encode()
+          req=urllib.request.Request(f"https://api.github.com/repos/{os.environ['REPO']}/check-runs",data=payload,headers={"Authorization":f"Bearer {os.environ['GH_TOKEN']}","Accept":"application/vnd.github+json","Content-Type":"application/json","User-Agent":"mcbot-menu-health-audit"},method="POST")
+          urllib.request.urlopen(req,timeout=20).read()
           PY
 
   manage_spark_background_profiler:

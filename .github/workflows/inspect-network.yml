@@ -1605,12 +1605,6 @@ jobs:
                   report.append("Recent menu/plugin warning/error lines (filtered):\n"+("\n".join(relevant[-20:]) if relevant else "none found"))
                   markers=[line[:350] for line in log.stdout.splitlines() if re.search(r"Starting minecraft server version|Done \(.*For help, type|Stopping server|Failed to start|Error occurred while enabling|Exception|Could not register alias|Could not find and open menu",line,re.I) and not re.search(r"player|uuid|address|password|token|issued server command|Async Chat Thread|Not Secure|➠",line,re.I)]
                   report.append("Recent startup markers (filtered):\n"+("\n".join(markers[-30:]) if markers else "none found"))
-              if name=="Lobby":
-                  stdin_state=run("docker","inspect","-f","OpenStdin={{.Config.OpenStdin}} TTY={{.Config.Tty}}",cid)
-                  report.append("Lobby console attachment capability (container metadata only): "+(stdin_state.stdout.strip() if stdin_state and stdin_state.returncode==0 else "unavailable"))
-              if name=="Lobby":
-                  stdin_state=run("docker","inspect","-f","OpenStdin={{.Config.OpenStdin}} TTY={{.Config.Tty}}",cid)
-                  report.append("Lobby console attachment capability (container metadata only): "+(stdin_state.stdout.strip() if stdin_state and stdin_state.returncode==0 else "unavailable"))
               jars=run("find",root+"/plugins","-maxdepth","1","-type","f","-iname","*.jar","-printf","%f\\n")
               matched=[x for x in jars.stdout.splitlines() if re.search(r"deluxemenus|koth|chest|menu|luckperms|placeholderapi|vault",x,re.I)] if jars and jars.returncode==0 else []
               report.append("Relevant plugin jars: "+(", ".join(matched[:40]) if matched else "none found/unavailable"))
@@ -1764,6 +1758,9 @@ jobs:
               report.append(f"## {name}")
               state=run("docker","inspect","-f","{{.State.Status}} restarts={{.RestartCount}} started={{.State.StartedAt}}",cid)
               report.append("Container state: "+(state.stdout.strip() if state and state.returncode==0 else "unavailable"))
+              if name=="Lobby":
+                  stdin_state=run("docker","inspect","-f","OpenStdin={{.Config.OpenStdin}} TTY={{.Config.Tty}}",cid)
+                  report.append("Lobby console attachment capability (container metadata only): "+(stdin_state.stdout.strip() if stdin_state and stdin_state.returncode==0 else "unavailable"))
               jars=run("find",root+"/plugins","-maxdepth","1","-type","f","-iname","*.jar","-printf","%f\n")
               jar_names=sorted(jars.stdout.splitlines()) if jars and jars.returncode==0 else []
               report.append("Plugin jar names (auth/chat/maintenance/proxy-related): "+(", ".join(x for x in jar_names if re.search(r"auth|login|chat|message|maint|whitelist|velocity|protocol|via",x,re.I)) or "none found"))
